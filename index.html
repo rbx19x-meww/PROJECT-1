@@ -3,56 +3,150 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>RepoGuía — Explícame este repo</title>
-  <meta name="description" content="Pega un repo de GitHub y entiende en segundos cómo está organizado y por dónde empezar a leer.">
-  <link rel="stylesheet" href="style.css">
+  <title>Mapache 🦝 · Entiende cualquier repo de GitHub</title>
+  <meta name="description" content="Pega cualquier repo de GitHub y descubre cómo está organizado, por dónde empezar a leer y qué hace cada archivo. Gratis, sin cuenta y de código abierto.">
+  <meta name="theme-color" content="#5b4bdb">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Mapache 🦝 · Entiende cualquier repo de GitHub">
+  <meta property="og:description" content="Mapa visual, ruta de lectura guiada y cada archivo explicado. Pega un repo y listo.">
+  <meta property="og:image" content="https://rbx19x-meww.github.io/mapache/assets/og.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="vendor/hljs-light.min.css" media="(prefers-color-scheme: light)">
+  <link rel="stylesheet" href="vendor/hljs-dark.min.css" media="(prefers-color-scheme: dark)">
 </head>
 <body>
-  <header class="hero">
-    <h1>RepoGuía</h1>
-    <p class="tagline">Pega un repo de GitHub y te explico cómo está organizado y por dónde empezar a leer.</p>
-    <form id="form" class="search">
-      <input id="repo" type="text" placeholder="https://github.com/usuario/repo  o  usuario/repo" autocomplete="off" required>
-      <button type="submit">Explicar</button>
+  <a class="skip" href="#q" data-i18n="explain">Explorar</a>
+  <nav class="topbar">
+    <a class="brand" href="./" aria-label="Mapache"><span class="logo" aria-hidden="true">🦝</span> Mapache</a>
+    <button id="langBtn" class="ghost small" type="button">English</button>
+  </nav>
+
+  <header class="hero" id="hero">
+    <div class="mascot" aria-hidden="true">🦝</div>
+    <h1><span data-i18n="h1a">Entiende cualquier repo</span><br><span class="grad" data-i18n="h1b">en 10 segundos</span></h1>
+    <p class="tagline" data-i18n="tagline"></p>
+    <form id="form" class="search" role="search">
+      <label for="q" class="sr-only">Repo</label>
+      <input id="q" type="text" data-i18n-placeholder="placeholder" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      <button type="submit" data-i18n="explain">Explorar</button>
     </form>
-    <details class="token">
-      <summary>¿Límite de GitHub? Usa un token (opcional)</summary>
-      <p>Sin token GitHub permite unas 60 consultas por hora. Un token personal sin permisos sube el límite. Se guarda solo en tu navegador.</p>
-      <input id="token" type="password" placeholder="ghp_..." autocomplete="off">
-    </details>
-    <p class="examples">Prueba con:
-      <a href="?repo=expressjs/express">expressjs/express</a> ·
-      <a href="?repo=pallets/flask">pallets/flask</a> ·
-      <a href="?repo=sveltejs/svelte">sveltejs/svelte</a>
+    <p class="chips-line"><span data-i18n="tryWith"></span>
+      <a class="chip" href="?repo=expressjs/express">🚂 express</a>
+      <a class="chip" href="?repo=pallets/flask">🌶️ flask</a>
+      <a class="chip" href="?repo=sveltejs/svelte">🧡 svelte</a>
+      <a class="chip" href="?repo=microsoft/vscode">💙 vscode</a>
     </p>
+    <p class="chips-line" id="recent" hidden></p>
+    <details class="token">
+      <summary data-i18n="tokenSummary"></summary>
+      <p><span data-i18n="tokenHelp"></span> <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener" data-i18n="tokenLink"></a></p>
+      <input id="token" type="password" placeholder="github_pat_…" autocomplete="off" aria-label="GitHub token">
+    </details>
   </header>
 
-  <main id="out" hidden>
-    <section class="card" id="summary"></section>
+  <section class="features" id="features">
+    <article><span>🗺️</span><h3 data-i18n="f1t"></h3><p data-i18n="f1d"></p></article>
+    <article><span>🚶</span><h3 data-i18n="f2t"></h3><p data-i18n="f2d"></p></article>
+    <article><span>🔍</span><h3 data-i18n="f3t"></h3><p data-i18n="f3d"></p></article>
+    <article><span>📸</span><h3 data-i18n="f4t"></h3><p data-i18n="f4d"></p></article>
+  </section>
 
-    <section class="card">
-      <h2>Por dónde empezar</h2>
-      <ol id="start" class="start"></ol>
+  <noscript><p class="status">Mapache necesita JavaScript para funcionar. / Mapache needs JavaScript to work.</p></noscript>
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+
+  <main id="out" hidden>
+    <section class="card summary" id="summary"></section>
+
+    <div class="grid2">
+      <section class="card" id="difficulty"></section>
+      <section class="card" id="health"></section>
+    </div>
+
+    <section class="card" id="tourCard">
+      <div class="card-head">
+        <h2>🚶 <span data-i18n="tour"></span></h2>
+        <button id="tourBtn" type="button" data-i18n="startTour"></button>
+      </div>
+      <p class="hint" data-i18n="tourHint"></p>
+      <ol id="tour" class="tour"></ol>
+    </section>
+
+    <section class="card" id="stackCard" hidden>
+      <h2>🧰 <span data-i18n="stack"></span></h2>
+      <div id="stack" class="stack"></div>
+    </section>
+
+    <section class="card" id="scriptsCard" hidden>
+      <h2>⌨️ <span data-i18n="scripts"></span></h2>
+      <p class="hint" data-i18n="scriptsHint"></p>
+      <dl id="scripts" class="scripts"></dl>
     </section>
 
     <section class="card">
-      <h2>Mapa del proyecto</h2>
-      <p class="hint">Cada bloque es una carpeta; su tamaño es cuántos archivos tiene. Haz clic para entrar.</p>
+      <h2>🗺️ <span data-i18n="map"></span></h2>
+      <p class="hint" data-i18n="mapHint"></p>
       <div id="crumbs" class="crumbs"></div>
       <div id="map" class="map"></div>
     </section>
 
     <section class="card">
-      <h2>Qué hay en cada sitio</h2>
+      <h2>📁 <span data-i18n="tree"></span></h2>
+      <input id="filter" class="filter" type="search" data-i18n-placeholder="search" autocomplete="off" aria-label="Buscar">
       <div id="tree" class="tree"></div>
     </section>
+
+    <div class="grid2">
+      <section class="card" id="contribute"></section>
+      <section class="card share" id="shareCard">
+        <h2>📸 <span data-i18n="share"></span></h2>
+        <p class="hint" data-i18n="shareHint"></p>
+        <canvas id="cardPreview" width="1200" height="630" aria-label="Tarjeta del repo"></canvas>
+        <div class="row">
+          <button id="downloadBtn" type="button" data-i18n="download"></button>
+          <button id="shareBtn" type="button" class="ghost" data-i18n="shareBtn" hidden></button>
+          <button id="copyBtn" type="button" class="ghost" data-i18n="copyLink"></button>
+          <a id="tweetBtn" class="button ghost" target="_blank" rel="noopener" data-i18n="tweet"></a>
+        </div>
+      </section>
+    </div>
   </main>
 
-  <p id="status" class="status" role="status"></p>
+  <section class="card bookmarklet">
+    <h2>🔖 <span data-i18n="bookmarklet"></span></h2>
+    <p class="hint" data-i18n="bookmarkletHint"></p>
+    <a id="bookmarklet" class="button" href="#" data-i18n="bookmarkletBtn"></a>
+  </section>
 
-  <footer>Hecho con ❤️ · <a href="https://github.com/rbx19x-meww/project-1">Código en GitHub</a></footer>
+  <footer>
+    <p><span data-i18n="footer"></span> · <a href="https://github.com/rbx19x-meww/mapache" data-i18n="source"></a></p>
+    <p id="rate" class="hint"></p>
+  </footer>
 
-  <script src="knowledge.js"></script>
-  <script src="app.js"></script>
+  <dialog id="viewer" aria-labelledby="vTitle">
+    <div class="v-head">
+      <button id="vBack" class="ghost small" type="button" hidden>← <span data-i18n="back"></span></button>
+      <span id="vStep" class="pill" hidden></span>
+      <h3 id="vTitle"></h3>
+      <button id="vClose" class="ghost small" type="button" aria-label="Cerrar">✕</button>
+    </div>
+    <div id="vBody" class="v-body"></div>
+    <div class="v-foot">
+      <a id="vGithub" target="_blank" rel="noopener" data-i18n="viewOnGithub"></a>
+      <span class="spacer"></span>
+      <button id="vPrev" class="ghost" type="button" data-i18n="prev"></button>
+      <button id="vNext" type="button" data-i18n="next"></button>
+    </div>
+  </dialog>
+
+  <script src="vendor/marked.min.js" defer></script>
+  <script src="vendor/purify.min.js" defer></script>
+  <script src="vendor/highlight.min.js" defer></script>
+  <script src="js/knowledge.js" defer></script>
+  <script src="js/core.js" defer></script>
+  <script src="js/i18n.js" defer></script>
+  <script src="js/share.js" defer></script>
+  <script src="js/app.js" defer></script>
 </body>
 </html>

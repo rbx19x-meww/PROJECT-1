@@ -1,0 +1,15 @@
+name: 🦝 Enséñale algo al mapache / Teach Mapache
+description: Una carpeta, archivo, librería o comando que Mapache no reconoce
+labels: [good first issue, knowledge]
+body:
+  - type: input
+    id: thing
+    attributes:
+      label: ¿Qué no reconoce? / What doesn't it know?
+      placeholder: "carpeta `routes/`, librería `zustand`, script `typecheck`…"
+    validations:
+      required: true
+  - type: textarea
+    id: explain
+    attributes:
+      label: ¿Cómo lo explicarías en una frase? / How would you explain it?

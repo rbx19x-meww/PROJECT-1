@@ -1,0 +1,10 @@
+name: 💡 Idea
+description: Propón una mejora
+labels: [idea]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: ¿Qué te gustaría que hiciera Mapache? / What should Mapache do?
+    validations:
+      required: true

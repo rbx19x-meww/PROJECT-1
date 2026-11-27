@@ -1,0 +1,22 @@
+name: 🐛 Algo no funciona / Bug
+description: Mapache se equivocó o falló con algún repo
+labels: [bug]
+body:
+  - type: input
+    id: repo
+    attributes:
+      label: ¿Qué repo estabas explorando? / Which repo?
+      placeholder: usuario/repo
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: ¿Qué pasó y qué esperabas? / What happened?
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Navegador / Browser
+      placeholder: Chrome 131, Safari iOS…
