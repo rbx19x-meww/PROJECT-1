@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RepoGuía — Explícame este repo</title>
+  <meta name="description" content="Pega un repo de GitHub y entiende en segundos cómo está organizado y por dónde empezar a leer.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="hero">
+    <h1>RepoGuía</h1>
+    <p class="tagline">Pega un repo de GitHub y te explico cómo está organizado y por dónde empezar a leer.</p>
+    <form id="form" class="search">
+      <input id="repo" type="text" placeholder="https://github.com/usuario/repo  o  usuario/repo" autocomplete="off" required>
+      <button type="submit">Explicar</button>
+    </form>
+    <details class="token">
+      <summary>¿Límite de GitHub? Usa un token (opcional)</summary>
+      <p>Sin token GitHub permite unas 60 consultas por hora. Un token personal sin permisos sube el límite. Se guarda solo en tu navegador.</p>
+      <input id="token" type="password" placeholder="ghp_..." autocomplete="off">
+    </details>
+    <p class="examples">Prueba con:
+      <a href="?repo=expressjs/express">expressjs/express</a> ·
+      <a href="?repo=pallets/flask">pallets/flask</a> ·
+      <a href="?repo=sveltejs/svelte">sveltejs/svelte</a>
+    </p>
+  </header>
+
+  <main id="out" hidden>
+    <section class="card" id="summary"></section>
+
+    <section class="card">
+      <h2>Por dónde empezar</h2>
+      <ol id="start" class="start"></ol>
+    </section>
+
+    <section class="card">
+      <h2>Mapa del proyecto</h2>
+      <p class="hint">Cada bloque es una carpeta; su tamaño es cuántos archivos tiene. Haz clic para entrar.</p>
+      <div id="crumbs" class="crumbs"></div>
+      <div id="map" class="map"></div>
+    </section>
+
+    <section class="card">
+      <h2>Qué hay en cada sitio</h2>
+      <div id="tree" class="tree"></div>
+    </section>
+  </main>
+
+  <p id="status" class="status" role="status"></p>
+
+  <footer>Hecho con ❤️ · <a href="https://github.com/rbx19x-meww/project-1">Código en GitHub</a></footer>
+
+  <script src="knowledge.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
