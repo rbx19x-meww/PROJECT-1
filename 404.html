@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>Mapache</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script>
+    // Permite direcciones como /mapache/usuario/repo o /mapache/github.com/usuario/repo/tree/rama:
+    // GitHub Pages sirve esta página para cualquier ruta que no existe y aquí la convertimos en ?repo=…
+    (function () {
+      var parts = location.pathname.split("/").filter(Boolean);
+      var base = "/";
+      if (/\.github\.io$/.test(location.hostname) && parts.length) base = "/" + parts.shift() + "/";
+      while (parts.length && /^(https?:|github\.com|www\.github\.com)$/i.test(parts[0])) parts.shift();
+      if (parts.length >= 2) {
+        var q = "?repo=" + parts[0] + "/" + parts[1].replace(/\.git$/, "");
+        if ((parts[2] === "tree" || parts[2] === "blob") && parts[3]) q += "&branch=" + encodeURIComponent(parts[3]);
+        if (parts[2] === "blob" && parts.length > 4) q += "&file=" + encodeURIComponent(parts.slice(4).join("/"));
+        location.replace(base + q);
+      } else {
+        location.replace(base);
+      }
+    })();
+  </script>
+</head>
+<body><p><a href="./">Mapache</a></p></body>
+</html>

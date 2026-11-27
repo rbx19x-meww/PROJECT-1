@@ -326,7 +326,8 @@
   }
 
   /** Cuenta líneas y encuentra funciones, clases e imports con expresiones regulares (sin IA). */
-  function analyzeCode(text, ext) {
+  function analyzeCode(text, ext, opts = {}) {
+    const norm = opts.raw ? (s) => s : (s, e) => normalizeImport(s, e);
     const lines = text.split(/\r?\n/);
     const res = { lines: lines.length, functions: [], classes: [], imports: [], todos: 0 };
     res.todos = (text.match(/\b(TODO|FIXME|HACK)\b/g) || []).length;
@@ -336,7 +337,8 @@
         ...all(/\bimport\s+(?:type\s+)?(?:[\w*${}\s,]+\s+from\s+)?["']([^"']+)["']/g),
         ...all(/\brequire\(\s*["']([^"']+)["']\s*\)/g),
         ...all(/\bimport\(\s*["']([^"']+)["']\s*\)/g),
-      ]).map((s) => normalizeImport(s, ext));
+        ...all(/\bexport\s+(?:type\s+)?(?:\*|\{[^}]*\})(?:\s+as\s+[\w$]+)?\s+from\s+["']([^"']+)["']/g),
+      ]).map((s) => norm(s, ext));
       res.functions = uniq([
         ...all(/\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/g),
         ...all(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/g),
@@ -347,7 +349,7 @@
       res.classes = uniq(all(/\bclass\s+([A-Za-z_$][\w$]*)/g));
     } else if (ext === "py" || ext === "pyi") {
       res.imports = uniq([...text.matchAll(/^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm)].map((m) => m[1] || m[2]))
-        .map((s) => (s.startsWith(".") ? s : normalizeImport(s, "py")));
+        .map((s) => (s.startsWith(".") ? s : norm(s, "py")));
       res.functions = uniq(all(/^\s*(?:async\s+)?def\s+(\w+)/gm));
       res.classes = uniq(all(/^\s*class\s+(\w+)/gm));
     } else if (ext === "go") {
@@ -379,6 +381,205 @@
     const b = K.BUILTINS[spec];
     if (b) return ["Viene de serie: ", "Built in: "][L] + b[L].charAt(0).toLowerCase() + b[L].slice(1);
     return null;
+  }
+
+
+  // ---------- Lenguajes (sin gastar una consulta a la API) ----------
+
+  /** Bytes por lenguaje a partir del árbol, ignorando carpetas generadas o de terceros. */
+  function languagesFromTree(root) {
+    const out = {};
+    for (const f of allFiles(root)) {
+      if (/(^|\/)(node_modules|vendor|third_party|dist|build|out|target)\//.test(f.path) || /\.min\.(js|css)$/.test(f.path)) continue;
+      const info = extInfo(f.name);
+      if (!info || !info[3]) continue;
+      out[info[1]] = (out[info[1]] || 0) + (f.size || 0);
+    }
+    return out;
+  }
+
+  // ---------- README ----------
+
+  const stripMd = (s) => s
+    .replace(/<[^>]+>/g, "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+    .replace(/\[([^\]]+)\](?![(:])/g, "$1")
+    .replace(/[*_]{1,3}([^*_]+)[*_]{1,3}/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  /** Primer párrafo de verdad del README (sin títulos, insignias ni imágenes). */
+  function readmeSummary(md, max = 320) {
+    if (!md) return "";
+    const text = md.replace(/```[\s\S]*?```/g, "\n\n").replace(/<!--[\s\S]*?-->/g, "");
+    for (const block of text.split(/\n\s*\n/)) {
+      const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+      if (!lines.length) continue;
+      if (lines.every((l) => /^(#|!\[|\[!\[|<|\||-{3,}|={3,}|\[.*\]:\s)/.test(l))) continue;
+      const para = stripMd(lines.filter((l) => !/^(#|\||[-*+]\s|\d+\.\s)/.test(l)).join(" ")).replace(/^>\s*/, "");
+      if (para.length < 40 || !/[a-záéíóúñ]{3}/i.test(para)) continue;
+      if (para.length <= max) return para;
+      const cut = para.slice(0, max);
+      const dot = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+      return dot > 80 ? cut.slice(0, dot + 1) : cut.replace(/\s+\S*$/, "") + "…";
+    }
+    return "";
+  }
+
+  const CMD_RE = /^(npm|npx|pnpm|pnpx|yarn|bun|bunx|deno|pip3?|pipx|python3?|py|uv|poetry|conda|cargo|rustup|go|docker|docker-compose|podman|make|cmake|git clone|brew|apt(-get)?|gem|bundle|rails|composer|php|dotnet|mvn|\.\/mvnw|gradle|\.\/gradlew|flutter|dart|mix|swift|cd)\b/;
+
+  /** Comandos de terminal que aparecen en los bloques de código del README. */
+  function readmeCommands(md, max = 8) {
+    if (!md) return [];
+    const out = [];
+    for (const m of md.matchAll(/```[ \t]*(\w*)[^\n]*\n([\s\S]*?)```/g)) {
+      const lang = m[1].toLowerCase();
+      if (lang && !["bash", "sh", "shell", "console", "zsh", "terminal", "powershell", "ps1", "cmd", "text", "sh-session", "shellsession"].includes(lang)) continue;
+      for (let line of m[2].split("\n")) {
+        line = line.trim().replace(/^(\$|>|%|#)\s+/, "");
+        if (line.length > 140 || !CMD_RE.test(line)) continue;
+        if (!out.includes(line)) out.push(line);
+        if (out.length >= max) return out;
+      }
+    }
+    return out;
+  }
+
+  // ---------- Cómo ponerlo en marcha ----------
+
+  /** Pasos para descargar y arrancar el proyecto en tu ordenador: [{cmd, why}] */
+  function runSteps(root, repo, pkg, L) {
+    const has = (p) => !!findNode(root, p);
+    const T = (es, en) => [es, en][L];
+    const steps = [{ cmd: `git clone https://github.com/${repo.full_name}.git\ncd ${repo.name}`, why: T("Descarga el código y entra en la carpeta.", "Download the code and go into the folder.") }];
+    const scripts = (pkg && pkg.scripts) || {};
+
+    if (has("package.json")) {
+      const pm = has("pnpm-lock.yaml") ? "pnpm" : has("yarn.lock") ? "yarn" : has("bun.lockb") || has("bun.lock") ? "bun" : "npm";
+      steps.push({ cmd: pm === "yarn" ? "yarn" : `${pm} install`, why: T(`Instala las dependencias (usa ${pm}${pm === "npm" ? "" : `, por el archivo de bloqueo que hay en el repo`}).`, `Install the dependencies (it uses ${pm}${pm === "npm" ? "" : `, judging by the lockfile in the repo`}).`) });
+      const run = (s) => (pm !== "bun" && (s === "start" || s === "test") ? `${pm} ${s}` : pm === "yarn" ? `yarn ${s}` : `${pm} run ${s}`);
+      if (scripts.dev) steps.push({ cmd: run("dev"), why: T("Arranca el proyecto en modo desarrollo.", "Start the project in dev mode.") });
+      else if (scripts.start) steps.push({ cmd: run("start"), why: T("Arranca el proyecto.", "Start the project.") });
+      else if (scripts.build) steps.push({ cmd: run("build"), why: T("Compila el proyecto.", "Build the project.") });
+      if (scripts.test) steps.push({ cmd: run("test"), why: T("Ejecuta las pruebas para comprobar que todo va bien.", "Run the tests to check everything works.") });
+    } else if (has("pyproject.toml") || has("requirements.txt") || has("setup.py")) {
+      const pre = has("uv.lock") ? "uv run " : has("poetry.lock") ? "poetry run " : "";
+      if (has("uv.lock")) steps.push({ cmd: "uv sync", why: T("Crea el entorno e instala las dependencias con uv.", "Create the environment and install dependencies with uv.") });
+      else if (has("poetry.lock")) steps.push({ cmd: "poetry install", why: T("Instala las dependencias con Poetry.", "Install the dependencies with Poetry.") });
+      else {
+        steps.push({ cmd: "python -m venv .venv\nsource .venv/bin/activate", why: T("Crea un entorno aislado para no mezclar librerías (en Windows: .venv\\Scripts\\activate).", "Create an isolated environment so libraries don't mix (on Windows: .venv\\Scripts\\activate).") });
+        steps.push(has("requirements.txt")
+          ? { cmd: "pip install -r requirements.txt", why: T("Instala las librerías que necesita.", "Install the libraries it needs.") }
+          : { cmd: "pip install -e .", why: T("Instala el proyecto en modo editable.", "Install the project in editable mode.") });
+      }
+      if (has("manage.py")) steps.push({ cmd: `${pre}python manage.py runserver`, why: T("Arranca el servidor de Django.", "Start the Django server.") });
+      else for (const f of ["main.py", "app.py", "bot.py", "run.py"]) if (has(f)) { steps.push({ cmd: `${pre}python ${f}`, why: T("Ejecuta el programa.", "Run the program.") }); break; }
+      if (has("tests") || has("test")) steps.push({ cmd: `${pre}pytest`, why: T("Ejecuta las pruebas (si usa pytest).", "Run the tests (if it uses pytest).") });
+    } else if (has("Cargo.toml")) {
+      steps.push({ cmd: "cargo run", why: T("Compila y ejecuta el proyecto Rust.", "Build and run the Rust project.") });
+      steps.push({ cmd: "cargo test", why: T("Ejecuta las pruebas.", "Run the tests.") });
+    } else if (has("go.mod")) {
+      const cmd = findNode(root, "cmd");
+      const sub = cmd && cmd.dir ? [...cmd.children.values()].find((c) => c.dir) : null;
+      steps.push({ cmd: sub ? `go run ./cmd/${sub.name}` : "go run .", why: T("Compila y ejecuta el programa Go.", "Build and run the Go program.") });
+      steps.push({ cmd: "go test ./...", why: T("Ejecuta las pruebas.", "Run the tests.") });
+    } else if (has("docker-compose.yml") || has("docker-compose.yaml") || has("compose.yaml") || has("compose.yml")) {
+      steps.push({ cmd: "docker compose up", why: T("Arranca todos los servicios con Docker.", "Start every service with Docker.") });
+    } else if (has("Makefile")) {
+      steps.push({ cmd: "make", why: T("Compila usando el Makefile.", "Build using the Makefile.") });
+    } else if (has("index.html")) {
+      steps.push({ cmd: "python3 -m http.server 8000", why: T("Es una web estática: sírvela y abre http://localhost:8000.", "It's a static site: serve it and open http://localhost:8000.") });
+    }
+    return steps;
+  }
+
+  // ---------- Quién importa a quién ----------
+
+  const GRAPH_EXTS = new Set(["js", "mjs", "cjs", "jsx", "ts", "tsx", "mts", "cts", "vue", "svelte", "py"]);
+  const SKIP_DIRS = /(^|\/)(node_modules|vendor|third_party|dist|build|out|coverage|fixtures?|__fixtures__|__mocks__|mocks?|tests?|__tests__|spec|e2e|examples?|samples?|docs?|benchmarks?|bench|playground|\.[^/]+)\//i;
+  const SKIP_FILES = /\.(test|spec|stories|d)\.\w+$|\.min\.js$|^test_|_test\.py$|(^|\/)conftest\.py$/i;
+
+  /** Archivos de código que merece la pena leer para el grafo (los de la parte principal primero). */
+  function graphCandidates(root, max = 250) {
+    const out = [];
+    for (const f of allFiles(root)) {
+      if (!GRAPH_EXTS.has(extOf(f.name)) || SKIP_DIRS.test(f.path) || SKIP_FILES.test(f.name) || (f.size || 0) > 300000) continue;
+      const main = /(^|\/)(src|lib|app|packages\/[^/]+\/src|source|core|server|client)\//.test(f.path) ? -3 : 0;
+      out.push({ path: f.path, score: f.depth + main, size: f.size || 0 });
+    }
+    out.sort((a, b) => a.score - b.score || a.size - b.size);
+    return out.slice(0, max).map((f) => f.path);
+  }
+
+  const JS_EXTS = ["", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".mts", ".vue", ".svelte", ".json",
+    "/index.js", "/index.ts", "/index.jsx", "/index.tsx", "/index.mjs", "/index.vue"];
+
+  function joinPath(baseParts, rel) {
+    const out = [...baseParts];
+    for (const p of rel.split("/")) {
+      if (!p || p === ".") continue;
+      if (p === "..") out.pop(); else out.push(p);
+    }
+    return out.join("/");
+  }
+
+  /** Convierte un import ("./utils", "@/lib/x", ".views", "flask.app") en una ruta del repo, o null. */
+  function resolveImport(from, spec, exists) {
+    const dir = from.split("/").slice(0, -1);
+    const isPy = /\.pyi?$/.test(from);
+    const tryAll = (bases, exts) => {
+      for (const b of bases) for (const e of exts) { const p = b + e; if (p && exists(p)) return p; }
+      return null;
+    };
+    if (isPy) {
+      if (spec.startsWith(".")) {
+        const dots = spec.match(/^\.+/)[0].length;
+        const base = joinPath(dir.slice(0, dir.length - (dots - 1)), spec.slice(dots).split(".").filter(Boolean).join("/"));
+        return tryAll([base], [".py", "/__init__.py"]);
+      }
+      const rel = spec.split(".").join("/");
+      return tryAll(["", "src/", "lib/", "app/"].map((p) => p + rel), [".py", "/__init__.py"]);
+    }
+    let bases;
+    if (spec.startsWith(".") || spec.startsWith("/")) bases = [spec.startsWith("/") ? joinPath([], spec) : joinPath(dir, spec)];
+    else if (/^[@~#]\//.test(spec)) bases = [`src/${spec.slice(2)}`, spec.slice(2), `app/${spec.slice(2)}`];
+    else if (spec.startsWith("$lib/")) bases = [`src/lib/${spec.slice(5)}`];
+    else return null;
+    // "./x.js" en TypeScript suele apuntar a "./x.ts"
+    const stripped = bases.map((b) => b.replace(/\.(js|mjs|cjs)$/, ""));
+    return tryAll([...bases, ...stripped], JS_EXTS);
+  }
+
+  /** Grafo de imports entre archivos del repo a partir de su contenido. */
+  function importGraph(texts, exists) {
+    const inbound = new Map(), outbound = new Map();
+    for (const [path, text] of texts) {
+      const ext = extOf(path);
+      const { imports } = analyzeCode(text, ext, { raw: true });
+      const targets = new Set();
+      for (const spec of imports) {
+        const to = resolveImport(path, spec, exists);
+        if (to && to !== path) targets.add(to);
+      }
+      outbound.set(path, targets);
+      for (const to of targets) {
+        if (!inbound.has(to)) inbound.set(to, new Set());
+        inbound.get(to).add(path);
+      }
+    }
+    return { inbound, outbound };
+  }
+
+  /** Los archivos de los que más depende el resto: [{path, count}] */
+  function keyFiles(graph, n = 6) {
+    return [...graph.inbound.entries()]
+      .filter(([p, set]) => set.size >= 2 && !/\.json$/.test(p))
+      .map(([path, set]) => ({ path, count: set.size }))
+      .sort((a, b) => b.count - a.count || a.path.length - b.path.length)
+      .slice(0, n);
   }
 
   // ---------- Treemap ----------
@@ -425,6 +626,7 @@
     parseRepo, extOf, buildTree, sortedChildren, walk, allFiles, findNode, extInfo, describe, detectProjectType,
     startSteps, depsFromPackageJson, depsFromPython, detectStack, prettyName, explainScript, readingMinutes,
     formatDuration, maxDepth, difficulty, health, analyzeCode, explainImport, squarify,
+    normalizeImport, languagesFromTree, readmeSummary, readmeCommands, runSteps, graphCandidates, resolveImport, importGraph, keyFiles,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Core = api;

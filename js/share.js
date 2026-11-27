@@ -2,7 +2,16 @@
 (function (root) {
   "use strict";
   const W = 1200, H = 630;
-  const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  const SERIF = '"Fraunces", Georgia, serif';
+  const SANS = '"Plex", system-ui, sans-serif';
+  const MONO = '"Plex Mono", ui-monospace, monospace';
+  const INK = "#eee8dc", MUTED = "#a59e90", ACCENT = "#f0844a", BG = "#1c1a16";
+
+  // El logo se carga una vez; si llega tarde, se vuelve a pintar la última tarjeta.
+  const logo = new Image();
+  let last = null;
+  logo.onload = () => { if (last) draw(last.canvas, last.d); };
+  logo.src = "assets/logo.svg";
 
   function roundRect(ctx, x, y, w, h, r) {
     r = Math.max(0, Math.min(r, w / 2, h / 2));
@@ -15,14 +24,21 @@
     ctx.closePath();
   }
 
-  function fitText(ctx, text, maxW, size, weight, min = 26) {
+  function ellipsize(ctx, text, maxW) {
+    if (ctx.measureText(text).width <= maxW) return text;
+    while (text.length > 1 && ctx.measureText("…" + text).width > maxW) text = text.slice(1);
+    return "…" + text;
+  }
+
+  function fit(ctx, text, maxW, size, weight, family, min) {
     let s = size;
-    do { ctx.font = `${weight} ${s}px ${FONT}`; s -= 2; } while (ctx.measureText(text).width > maxW && s > min);
+    ctx.font = `${weight} ${s}px ${family}`;
+    while (ctx.measureText(text).width > maxW && s > min) { s -= 2; ctx.font = `${weight} ${s}px ${family}`; }
     if (ctx.measureText(text).width > maxW) {
       while (text.length > 1 && ctx.measureText(text + "…").width > maxW) text = text.slice(0, -1);
       text += "…";
     }
-    return text;
+    return { text, size: s };
   }
 
   function wrap(ctx, text, maxW, maxLines) {
@@ -39,119 +55,122 @@
     }
     if (lines.length < maxLines && line) lines.push(line);
     if (lines.length === maxLines && words.join(" ") !== lines.join(" ")) {
-      let last = lines[maxLines - 1];
-      while (last.length > 1 && ctx.measureText(last + "…").width > maxW) last = last.slice(0, -1);
-      lines[maxLines - 1] = last.replace(/[\s,.;:]+$/, "") + "…";
+      let l = lines[maxLines - 1];
+      while (l.length > 1 && ctx.measureText(l + "…").width > maxW) l = l.slice(0, -1);
+      lines[maxLines - 1] = l.replace(/[\s,.;:]+$/, "") + "…";
     }
     return lines;
   }
 
   function draw(canvas, d) {
+    last = { canvas, d };
     const ctx = canvas.getContext("2d");
     canvas.width = W;
     canvas.height = H;
+    ctx.textBaseline = "alphabetic";
 
-    // Fondo
-    const bg = ctx.createLinearGradient(0, 0, W, H);
-    bg.addColorStop(0, "#15122b");
-    bg.addColorStop(1, "#2b1f55");
-    ctx.fillStyle = bg;
+    ctx.fillStyle = BG;
     ctx.fillRect(0, 0, W, H);
-    const glow = ctx.createRadialGradient(W - 120, 40, 10, W - 120, 40, 520);
-    glow.addColorStop(0, "rgba(224,69,123,.35)");
-    glow.addColorStop(1, "rgba(224,69,123,0)");
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, W, H);
+    // Curvas de nivel
+    ctx.strokeStyle = "rgba(238,232,220,.05)";
+    ctx.lineWidth = 1.5;
+    for (let r = 70; r < 520; r += 58) { ctx.beginPath(); ctx.ellipse(1080, 40, r * 1.25, r, -0.3, 0, Math.PI * 2); ctx.stroke(); }
 
-    const L = 64, colW = 560;
+    const X = 64, colW = 600;
 
     // Marca
-    ctx.fillStyle = "#c9c3ff";
-    ctx.font = `700 26px ${FONT}`;
-    ctx.textBaseline = "top";
-    ctx.fillText("🦝 Mapache", L, 52);
+    if (logo.complete && logo.naturalWidth) ctx.drawImage(logo, X, 46, 42, 42);
+    ctx.fillStyle = INK;
+    ctx.font = `600 26px ${SERIF}`;
+    ctx.fillText("Mapache", X + 54, 76);
 
     // Nombre del repo
+    ctx.fillStyle = MUTED;
+    const owner = fit(ctx, `${d.owner}/`, colW, 34, 400, SERIF, 20);
+    ctx.fillText(owner.text, X, 166);
     ctx.fillStyle = "#ffffff";
-    const name = fitText(ctx, d.fullName, colW, 58, 800);
-    ctx.fillText(name, L, 104);
+    const name = fit(ctx, d.name, colW, 76, 600, SERIF, 34);
+    ctx.fillText(name.text, X, 166 + name.size * 0.98);
 
     // Descripción
-    ctx.fillStyle = "#b9b4d9";
-    ctx.font = `400 25px ${FONT}`;
-    wrap(ctx, d.description || "", colW, 2).forEach((l, i) => ctx.fillText(l, L, 186 + i * 34));
+    let y = 166 + name.size + 46;
+    ctx.fillStyle = "#c7bfb0";
+    ctx.font = `400 24px ${SANS}`;
+    const desc = wrap(ctx, d.description || "", colW, 2);
+    desc.forEach((l, i) => ctx.fillText(l, X, y + i * 34));
+    y += desc.length ? desc.length * 34 + 30 : 10;
 
-    // Estadísticas (2×2)
+    // Cifras
     const stats = [
       [Number(d.files).toLocaleString(), d.labels.files],
-      [`${d.level}/5`, `${d.labels.level} · ${d.levelName}`],
+      [d.levelName, `${d.labels.level} ${d.level}/5`],
       [d.reading, d.labels.read],
-      [`★ ${Number(d.stars).toLocaleString()}`, "GitHub"],
+      [`★ ${Number(d.stars).toLocaleString()}`, d.labels.stars],
     ];
-    const bw = (colW - 16) / 2, bh = 104;
+    const sy = Math.max(y, 400);
+    let sx = X;
     stats.forEach(([v, label], i) => {
-      const x = L + (i % 2) * (bw + 16), y = 280 + Math.floor(i / 2) * (bh + 16);
-      ctx.fillStyle = "rgba(255,255,255,.07)";
-      roundRect(ctx, x, y, bw, bh, 18);
-      ctx.fill();
-      ctx.fillStyle = i === 1 ? d.levelColor : "#ffffff";
-      ctx.font = `800 38px ${FONT}`;
-      ctx.fillText(fitText(ctx, v, bw - 40, 38, 800, 22), x + 20, y + 18);
-      ctx.fillStyle = "#a9a3cf";
-      ctx.font = `500 20px ${FONT}`;
-      ctx.fillText(fitText(ctx, label, bw - 40, 20, 500, 14), x + 20, y + 66);
+      ctx.fillStyle = i === 1 ? ACCENT : INK;
+      const fv = fit(ctx, v, 170, 34, 600, SERIF, 20);
+      ctx.fillText(fv.text, sx, sy);
+      ctx.fillStyle = MUTED;
+      ctx.font = `500 14px ${MONO}`;
+      ctx.fillText(label.toUpperCase(), sx, sy + 26);
+      const w = Math.max(ctx.measureText(label.toUpperCase()).width, (ctx.font = `600 ${fv.size}px ${SERIF}`, ctx.measureText(fv.text).width));
+      sx += w + 34;
+      if (i < stats.length - 1) {
+        ctx.strokeStyle = "rgba(238,232,220,.15)";
+        ctx.beginPath(); ctx.moveTo(sx - 17, sy - 30); ctx.lineTo(sx - 17, sy + 30); ctx.stroke();
+      }
     });
 
-    // Barra de lenguajes
-    let lx = L;
-    const ly = 528, lw = colW;
+    // Archivo clave
+    if (d.key) {
+      ctx.fillStyle = ACCENT;
+      ctx.font = `600 14px ${MONO}`;
+      const lbl = d.labels.key.toUpperCase();
+      ctx.fillText(lbl, X, 540);
+      const lw = ctx.measureText(lbl).width + 14;
+      ctx.fillStyle = INK;
+      ctx.font = `400 18px ${MONO}`;
+      ctx.fillText(ellipsize(ctx, d.key, colW - lw), X + lw, 540);
+    }
+
+    // Lenguajes
+    let lx = X;
     (d.langs || []).forEach((lang) => {
-      const w = Math.max(4, lang.pct * lw);
+      const w = Math.max(4, lang.pct * colW);
       ctx.fillStyle = lang.color;
-      ctx.fillRect(lx, ly, Math.min(w, L + lw - lx), 10);
+      ctx.fillRect(lx, 572, Math.min(w, X + colW - lx), 6);
       lx += w;
-    });
-    ctx.font = `500 18px ${FONT}`;
-    let tx = L;
-    (d.langs || []).slice(0, 3).forEach((lang) => {
-      const label = `${lang.name} ${Math.round(lang.pct * 100)}%`;
-      ctx.fillStyle = lang.color;
-      ctx.beginPath();
-      ctx.arc(tx + 6, 560, 6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#b9b4d9";
-      ctx.fillText(label, tx + 18, 550);
-      tx += ctx.measureText(label).width + 44;
     });
 
     // Mini mapa
-    const mx = 680, my = 52, mw = W - mx - 56, mh = H - my - 96;
-    ctx.fillStyle = "rgba(255,255,255,.05)";
-    roundRect(ctx, mx, my, mw, mh, 22);
-    ctx.fill();
-    const rects = root.Core.squarify((d.blocks || []).map((b, i) => ({ ...b, i })), { x: mx + 8, y: my + 8, w: mw - 16, h: mh - 16 });
+    const mx = 712, my = 118, mw = W - mx - 64, mh = 420;
+    const rects = root.Core.squarify((d.blocks || []).map((b, i) => ({ ...b, i })), { x: mx, y: my, w: mw, h: mh });
     rects.forEach((r) => {
-      ctx.fillStyle = r.name === "…" ? "#6c6888" : d.palette[r.i % d.palette.length];
-      roundRect(ctx, r.x + 3, r.y + 3, r.w - 6, r.h - 6, 12);
+      ctx.fillStyle = r.name === "…" ? "#5b564d" : d.palette[r.i % d.palette.length];
+      roundRect(ctx, r.x + 3, r.y + 3, r.w - 6, r.h - 6, 6);
       ctx.fill();
-      if (r.w > 70 && r.h > 36) {
+      if (r.w > 64 && r.h > 34) {
         ctx.fillStyle = "#ffffff";
-        ctx.font = `700 ${r.w > 160 && r.h > 70 ? 22 : 16}px ${FONT}`;
-        ctx.fillText(fitText(ctx, r.name === "…" ? "…" : `${r.name}/`, r.w - 24, r.w > 160 && r.h > 70 ? 22 : 16, 700, 12), r.x + 14, r.y + 13);
-        if (r.h > 70 && r.w > 100) {
-          ctx.globalAlpha = 0.85;
-          ctx.font = `500 15px ${FONT}`;
-          ctx.fillText(`${Number(r.value).toLocaleString()} ${d.labels.files}`, r.x + 14, r.y + (r.w > 160 ? 42 : 36));
+        const big = r.w > 150 && r.h > 70;
+        const f = fit(ctx, r.name === "…" ? "…" : `${r.name}/`, r.w - 26, big ? 19 : 14, 600, MONO, 11);
+        ctx.fillText(f.text, r.x + 14, r.y + 14 + f.size);
+        if (r.h > 66 && r.w > 96) {
+          ctx.globalAlpha = 0.8;
+          ctx.font = `400 14px ${SANS}`;
+          ctx.fillText(`${Number(r.value).toLocaleString()} ${d.labels.files}`, r.x + 14, r.y + 22 + f.size + 18);
           ctx.globalAlpha = 1;
         }
       }
     });
 
-    // Pie
-    ctx.fillStyle = "#8f89b8";
-    ctx.font = `500 20px ${FONT}`;
+    // Dirección
+    ctx.fillStyle = MUTED;
+    ctx.font = `400 17px ${MONO}`;
     ctx.textAlign = "right";
-    ctx.fillText(d.url, W - 56, H - 64);
+    ctx.fillText(d.url, W - 64, 584);
     ctx.textAlign = "left";
   }
 

@@ -1,7 +1,8 @@
 /*
- * Mapache 🦝 — la interfaz.
- * Lee un repo público con la API de GitHub y los archivos desde raw.githubusercontent.com.
- * Todo corre en el navegador: no hay servidor.
+ * Mapache — la interfaz.
+ * Pide a la API de GitHub los datos del repo y su árbol de archivos (2 o 3 consultas)
+ * y lee el contenido de los archivos desde raw.githubusercontent.com, que no gasta consultas.
+ * No hay servidor: todo pasa en el navegador.
  */
 (function () {
   "use strict";
@@ -9,19 +10,20 @@
   const K = window.Knowledge;
   const $ = (sel) => document.querySelector(sel);
 
-  const PALETTE = ["#5b4bdb", "#0e9384", "#d1495b", "#7a5af8", "#1570ef", "#c4630a", "#3f7d20", "#c11574", "#155b75", "#8a4baf"];
-  const LEVEL_COLORS = ["#12a150", "#5bab2c", "#e0a100", "#e86a1f", "#d63a3a"];
+  // Colores de mapa topográfico: bosque, naranja, lago, ocre, ciruela, musgo…
+  const PALETTE = ["#2f5d50", "#c2410c", "#35658f", "#9a6a12", "#6b4f8a", "#4d7c0f", "#9f1239", "#0f766e", "#7c5c3b", "#4b5563"];
   const TREE_LIMIT = 80;
   const VIEW_LINES = 1500;
   const MAX_FILE_BYTES = 1.5 * 1024 * 1024;
   const CACHE_MIN = 15;
+  const GRAPH_MAX = 250;
 
   const S = {
     lang: I18n.detectLang(),
-    data: null, // { repo, branch, root, languages, truncated, gfi, pkg, deps, paths }
+    data: null,
     mapPath: [],
-    files: new Map(), // caché de contenido de archivos
-    viewer: { stack: [], tour: null },
+    files: new Map(),
+    viewer: { stack: [], tour: null, current: null },
   };
   const L = () => (S.lang === "es" ? 0 : 1);
 
@@ -30,7 +32,7 @@
   function t(key, vars) {
     let s = I18n.STRINGS[S.lang][key];
     if (s == null) s = I18n.STRINGS.es[key] ?? key;
-    if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, v);
+    if (vars && typeof s === "string") for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, v);
     return s;
   }
 
@@ -50,14 +52,14 @@
     return node;
   }
 
-  /** Como replaceChildren, pero ignora null/false/"" (para poder usar condiciones en línea). */
+  /** Como replaceChildren, pero ignora null/false/"" para poder escribir condiciones en línea. */
   function put(target, ...kids) {
     target.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false && k !== ""));
     return target;
   }
 
-  const kb = (b) => (b < 1024 ? `${b} B` : b < 1048576 ? `${fmt(Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`);
   const fmt = (n) => Number(n).toLocaleString(S.lang);
+  const kb = (b) => (b < 1024 ? `${b} B` : b < 1048576 ? `${fmt(Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`);
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } },
@@ -66,11 +68,25 @@
 
   function setStatus(msg, kind) {
     const s = $("#status");
-    s.replaceChildren();
     s.classList.toggle("error", kind === "error");
-    if (!msg) return;
-    if (kind === "loading") s.append(el("span", { class: "spinner", "aria-hidden": "true" }, "🦝"), " ");
-    s.append(msg);
+    if (!msg) { s.replaceChildren(); return; }
+    put(s, msg, kind === "loading" ? el("div", { class: "loading-bar" }, el("i")) : null);
+  }
+
+  async function copyText(text, btn, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const tmp = el("textarea", { style: "position:fixed;opacity:0" }, text);
+      document.body.append(tmp);
+      tmp.select();
+      document.execCommand("copy");
+      tmp.remove();
+    }
+    if (btn) {
+      btn.textContent = t("copied");
+      setTimeout(() => { btn.textContent = label; }, 1600);
+    }
   }
 
   const encPath = (p) => p.split("/").map(encodeURIComponent).join("/");
@@ -78,7 +94,10 @@
   const ghTree = (p) => `https://github.com/${S.data.repo.full_name}/tree/${encodeURIComponent(S.data.branch)}/${encPath(p)}`;
   const rawUrl = (p) => `https://raw.githubusercontent.com/${S.data.repo.full_name}/${encodeURIComponent(S.data.branch)}/${encPath(p)}`;
   const appUrl = () => location.origin + location.pathname;
-  const shareUrl = () => `${appUrl()}?repo=${S.data.repo.full_name}${S.data.branch !== S.data.repo.default_branch ? `&branch=${encodeURIComponent(S.data.branch)}` : ""}`;
+  const branchParam = () => (S.data.branch !== S.data.repo.default_branch ? `&branch=${encodeURIComponent(S.data.branch)}` : "");
+  const shareUrl = () => `${appUrl()}?repo=${S.data.repo.full_name}${branchParam()}`;
+  const encFile = (p) => encodeURIComponent(p).replace(/%2F/g, "/");
+  const fileUrl = (p) => `${shareUrl()}&file=${encFile(p)}`;
 
   // ---------- GitHub ----------
 
@@ -86,7 +105,7 @@
     constructor(key, n) { super(key); this.key = key; this.n = n; }
   }
 
-  async function api(path, { allow404 = false } = {}) {
+  async function api(path) {
     const headers = { Accept: "application/vnd.github+json" };
     const token = store.get("mapache-token");
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -99,7 +118,6 @@
     const left = res.headers.get("x-ratelimit-remaining");
     if (left != null) $("#rate").textContent = t("rateLeft", { n: left });
     if (res.ok) return { json: await res.json(), headers: res.headers };
-    if (res.status === 404 && allow404) return { json: null, headers: res.headers };
     if (res.status === 404) throw new GhError("errNotFound");
     if (res.status === 409) throw new GhError("errEmpty");
     if (res.status === 401) throw new GhError("errToken");
@@ -122,27 +140,32 @@
   }
 
   async function loadRepo(parsed) {
-    const key = `mapache-cache:${parsed.owner}/${parsed.name}`.toLowerCase();
-    const cached = store.get(key);
-    if (cached) {
-      try {
-        const c = JSON.parse(cached);
-        if (Date.now() - c.time < CACHE_MIN * 60e3 && (!parsed.branch || parsed.branch === c.branch)) return c;
-      } catch { /* caché rota */ }
-    }
+    const key = `mapache-cache:${parsed.owner}/${parsed.name}${parsed.branch ? "@" + parsed.branch : ""}`.toLowerCase();
+    try {
+      const c = JSON.parse(store.get(key) || "null");
+      if (c && Date.now() - c.time < CACHE_MIN * 60e3) return c;
+    } catch { /* caché rota */ }
+
     const { json: repo } = await api(`/repos/${parsed.owner}/${parsed.name}`);
     const branch = parsed.branch || repo.default_branch;
-    const [tree, languages, gfi] = await Promise.all([
+    const wantsIssues = repo.has_issues && repo.open_issues_count > 0;
+    const [tree, gfi] = await Promise.all([
       api(`/repos/${repo.full_name}/git/trees/${encodeURIComponent(branch)}?recursive=1`),
-      api(`/repos/${repo.full_name}/languages`).then((r) => r.json).catch(() => ({})),
-      api(`/repos/${repo.full_name}/issues?labels=${encodeURIComponent("good first issue")}&state=open&per_page=1`)
-        .then((r) => lastPage(r.headers.get("link")) ?? (Array.isArray(r.json) ? r.json.length : 0))
-        .catch(() => null),
+      wantsIssues
+        ? api(`/repos/${repo.full_name}/issues?labels=${encodeURIComponent("good first issue")}&state=open&per_page=1`)
+          .then((r) => lastPage(r.headers.get("link")) ?? (Array.isArray(r.json) ? r.json.length : 0))
+          .catch(() => null)
+        : Promise.resolve(0),
     ]);
-    const slim = (({ name, full_name, html_url, description, stargazers_count, forks_count, language, default_branch, license, owner, pushed_at, homepage, topics, open_issues_count, has_issues }) =>
-      ({ name, full_name, html_url, description, stargazers_count, forks_count, language, default_branch, license: license && { spdx_id: license.spdx_id }, owner: { login: owner.login, avatar_url: owner.avatar_url }, pushed_at, homepage, topics, open_issues_count, has_issues }))(repo);
     const data = {
-      time: Date.now(), repo: slim, branch, languages, gfi,
+      time: Date.now(), branch, gfi,
+      repo: {
+        name: repo.name, full_name: repo.full_name, html_url: repo.html_url, description: repo.description,
+        stargazers_count: repo.stargazers_count, forks_count: repo.forks_count, language: repo.language,
+        default_branch: repo.default_branch, license: repo.license && { spdx_id: repo.license.spdx_id },
+        owner: { login: repo.owner.login, avatar_url: repo.owner.avatar_url }, homepage: repo.homepage,
+        has_issues: repo.has_issues, archived: repo.archived, pushed_at: repo.pushed_at,
+      },
       tree: tree.json.tree.map((e) => (e.type === "blob" ? { path: e.path, type: "blob", size: e.size } : { path: e.path, type: e.type })),
       truncated: !!tree.json.truncated,
     };
@@ -154,7 +177,7 @@
   // ---------- Flujo principal ----------
 
   let loadSeq = 0;
-  async function explain(input, { push = true } = {}) {
+  async function explain(input, { push = true, file = null } = {}) {
     const parsed = C.parseRepo(input);
     if (!parsed) { setStatus(t("errInvalid"), "error"); return; }
     const seq = ++loadSeq;
@@ -165,15 +188,16 @@
       const raw = await loadRepo(parsed);
       if (seq !== loadSeq) return;
       const root = C.buildTree(raw.tree, raw.repo.name);
-      const paths = raw.tree.map((e) => e.path);
-      S.data = { ...raw, root, paths, deps: [], pkg: null };
+      S.data = {
+        ...raw, root, seq,
+        paths: raw.tree.map((e) => e.path),
+        languages: C.languagesFromTree(root),
+        deps: [], pkg: null, readme: null, graph: null, keys: null,
+      };
       S.mapPath = [];
       S.files.clear();
-      await loadManifests();
-      if (seq !== loadSeq) return;
 
-      // A mano para que la barra "/" no salga como %2F: así el enlace queda bonito al compartirlo.
-      const url = `${location.pathname}?repo=${raw.repo.full_name}${parsed.branch ? `&branch=${encodeURIComponent(parsed.branch)}` : ""}`;
+      const url = `${location.pathname}?repo=${raw.repo.full_name}${parsed.branch ? `&branch=${encodeURIComponent(parsed.branch)}` : ""}${file ? `&file=${encFile(file)}` : ""}`;
       if (push && url !== location.pathname + location.search) history.pushState(null, "", url);
       $("#q").value = raw.repo.full_name;
       remember(raw.repo.full_name);
@@ -182,7 +206,11 @@
       $("#out").hidden = false;
       setStatus("");
       renderAll();
-      $("#out").scrollIntoView({ behavior: "smooth", block: "start" });
+      if (!file) $("#summary").scrollIntoView({ behavior: "smooth", block: "start" });
+      else if (C.findNode(root, file)) openFile(file);
+
+      loadExtras(seq);
+      buildGraph(seq);
     } catch (err) {
       if (seq !== loadSeq) return;
       setStatus(err instanceof GhError ? t(err.key, { n: err.n }) : t("errGeneric", { n: "?" }), "error");
@@ -192,11 +220,14 @@
     }
   }
 
-  async function loadManifests() {
+  /** README y archivos de dependencias. Llegan después del primer pintado y lo completan. */
+  async function loadExtras(seq) {
     const d = S.data;
-    const top = (n) => d.root.children.get(n);
+    const top = [...d.root.children.values()];
+    const readme = top.find((c) => !c.dir && /^readme(\.(md|markdown|rst|txt))?$/i.test(c.name));
     const jobs = [];
-    if (top("package.json")) {
+    if (readme) jobs.push(fetchRaw(readme.path).then((txt) => { d.readme = txt; }));
+    if (d.root.children.get("package.json")) {
       jobs.push(fetchRaw("package.json").then((txt) => {
         const { pkg, deps } = C.depsFromPackageJson(txt);
         d.pkg = pkg;
@@ -204,18 +235,57 @@
       }));
     }
     for (const f of ["requirements.txt", "pyproject.toml"]) {
-      if (top(f)) jobs.push(fetchRaw(f).then((txt) => d.deps.push(...C.depsFromPython(txt))));
+      if (d.root.children.get(f)) jobs.push(fetchRaw(f).then((txt) => d.deps.push(...C.depsFromPython(txt))));
     }
     await Promise.allSettled(jobs);
+    if (seq !== loadSeq) return;
+    renderSummary();
+    renderStack();
+    renderScripts();
+    renderRun();
+  }
+
+  /** Lee el código y averigua quién importa a quién. */
+  async function buildGraph(seq) {
+    const d = S.data;
+    const box = $("#keys");
+    const candidates = C.graphCandidates(d.root, GRAPH_MAX);
+    if (!candidates.length) { put(box, el("p", { class: "note" }, t("keysNone"))); return; }
+    const texts = new Map();
+    let done = 0;
+    const progress = el("p", { class: "note" }, t("keysLoading", { n: 0, total: candidates.length }));
+    put(box, progress, el("div", { class: "loading-bar" }, el("i")));
+    const queue = [...candidates];
+    const worker = async () => {
+      while (queue.length) {
+        const p = queue.shift();
+        try { texts.set(p, await fetchRaw(p)); } catch { /* lo saltamos */ }
+        if (seq !== loadSeq) return;
+        done++;
+        if (done % 5 === 0 || done === candidates.length) progress.textContent = t("keysLoading", { n: done, total: candidates.length });
+      }
+    };
+    await Promise.all(Array.from({ length: 8 }, worker));
+    if (seq !== loadSeq) return;
+    const exists = (p) => { const n = C.findNode(d.root, p); return !!n && !n.dir; };
+    d.graph = C.importGraph(texts, exists);
+    d.keys = C.keyFiles(d.graph, 8);
+    renderKeys();
+    renderTour();
+    renderShare();
+    // Si hay un archivo abierto, lo repintamos para que salga quién lo usa.
+    if (viewer.open && S.viewer.current) showInViewer(S.viewer.current);
   }
 
   function renderAll() {
     if (!S.data) return;
-    document.title = `${S.data.repo.full_name} · Mapache 🦝`;
+    document.title = `${S.data.repo.full_name} · Mapache`;
     renderSummary();
+    renderTour();
+    renderKeys();
+    renderRun();
     renderDifficulty();
     renderHealth();
-    renderTour();
     renderStack();
     renderScripts();
     renderMap();
@@ -228,81 +298,100 @@
 
   function langColor(name) {
     const hit = Object.values(K.EXTENSIONS).find((e) => e[1] === name || e[0] === name);
-    return hit ? hit[2] : "#9a98b0";
+    return hit ? hit[2] : "#8a847a";
+  }
+
+  /** Nombre del lenguaje en el idioma de la interfaz (las claves internas van en inglés). */
+  function langLabel(name) {
+    const hit = Object.values(K.EXTENSIONS).find((e) => e[1] === name);
+    return hit ? hit[L()] : name;
+  }
+
+  function topLanguages(n = 6) {
+    const langs = S.data.languages;
+    const total = Object.values(langs).reduce((a, b) => a + b, 0);
+    return { total, list: Object.entries(langs).sort((a, b) => b[1] - a[1]).slice(0, n) };
   }
 
   function renderSummary() {
-    const { repo, root, languages, paths, truncated } = S.data;
+    const { repo, root, paths, truncated, readme } = S.data;
     let folders = 0;
     C.walk(root, (n) => { if (n.dir) folders++; });
     const type = C.detectProjectType(paths, L());
-    const total = Object.values(languages).reduce((a, b) => a + b, 0);
-    const langs = Object.entries(languages).sort((a, b) => b[1] - a[1]).slice(0, 7);
-    const minutes = C.readingMinutes(root);
+    const { total, list } = topLanguages(6);
+    const summary = C.readmeSummary(readme || "");
+    const showQuote = summary && (!repo.description || !summary.toLowerCase().startsWith(repo.description.toLowerCase().slice(0, 30)));
+    const lic = repo.license && repo.license.spdx_id && repo.license.spdx_id !== "NOASSERTION" ? repo.license.spdx_id : null;
 
-    put($("#summary"), 
-      el("div", { class: "summary-head" },
-        el("img", { class: "avatar", src: `${repo.owner.avatar_url}&s=88`, alt: "", width: 44, height: 44, loading: "lazy" }),
-        el("h2", {}, el("a", { href: repo.html_url, target: "_blank", rel: "noopener" }, repo.full_name)),
-        el("div", { class: "badges" },
-          el("span", { class: "badge" }, `⭐ ${fmt(repo.stargazers_count)}`),
-          repo.forks_count ? el("span", { class: "badge" }, `🍴 ${fmt(repo.forks_count)}`) : null,
-          repo.license && repo.license.spdx_id && repo.license.spdx_id !== "NOASSERTION" ? el("span", { class: "badge" }, `⚖️ ${repo.license.spdx_id}`) : null,
-          S.data.branch !== repo.default_branch ? el("span", { class: "badge" }, `🌿 ${S.data.branch}`) : null)),
+    put($("#summary"),
+      el("div", { class: "sum-head" },
+        el("img", { class: "avatar", src: `${repo.owner.avatar_url}${repo.owner.avatar_url.includes("?") ? "&" : "?"}s=104`, alt: "", width: 52, height: 52 }),
+        el("div", {},
+          el("h2", {}, el("a", { href: repo.html_url, target: "_blank", rel: "noopener" }, el("span", { class: "owner" }, `${repo.owner.login}/`), repo.name)),
+          el("p", { class: "meta-line" },
+            el("span", {}, `★ ${fmt(repo.stargazers_count)} ${t("stars")}`),
+            lic ? el("span", {}, lic) : null,
+            type ? el("span", {}, type) : null,
+            S.data.branch !== repo.default_branch ? el("span", {}, `${S.data.branch}`) : null))),
       el("p", { class: "desc" }, repo.description || t("noDescription")),
+      showQuote ? el("blockquote", { class: "readme-quote" }, el("small", {}, t("readmeSays")), el("p", {}, summary)) : null,
       el("div", { class: "stats" },
         stat(fmt(root.files), t("files")),
         stat(fmt(folders), t("folders")),
         stat(repo.language || "—", t("mainLang")),
-        el("div", { class: "stat", title: t("readTimeHint") }, el("b", {}, `⏱️ ${C.formatDuration(minutes, L())}`), el("span", {}, t("readTime")))),
-      type ? el("p", { class: "kind" }, t("projectType"), " ", el("b", {}, type)) : null,
-      total ? el("div", { class: "langbar", role: "img", "aria-label": langs.map(([n, v]) => `${n} ${((v / total) * 100).toFixed(1)}%`).join(", ") },
-        langs.map(([n, v]) => el("span", { title: n, style: `flex:${v};background:${langColor(n)}` }))) : null,
-      total ? el("div", { class: "legend" },
-        langs.map(([n, v]) => el("span", {}, el("i", { class: "dot", style: `background:${langColor(n)}` }), `${n} ${((v / total) * 100).toFixed(1)}%`))) : null,
-      truncated ? el("p", { class: "hint", style: "margin-top:12px" }, "⚠️ ", t("truncated")) : null,
+        el("div", { class: "stat", title: t("readTimeHint") }, el("b", {}, C.formatDuration(C.readingMinutes(root), L())), el("span", {}, t("readTime")))),
+      total ? el("div", { class: "langbar", role: "img", "aria-label": list.map(([n, v]) => `${langLabel(n)} ${pct(v, total)}`).join(", ") },
+        list.map(([n, v]) => el("span", { title: `${langLabel(n)} ${pct(v, total)}`, style: `flex:${v};background:${langColor(n)}` }))) : null,
+      total ? el("div", { class: "legend" }, list.map(([n, v]) => el("span", {}, el("i", { class: "dot", style: `background:${langColor(n)}` }), `${langLabel(n)} ${pct(v, total)}`))) : null,
+      truncated ? el("p", { class: "note" }, t("truncated")) : null,
     );
   }
 
+  const pct = (v, total) => `${((v / total) * 100).toFixed(v / total < 0.1 ? 1 : 0)}%`;
   const stat = (v, label) => el("div", { class: "stat" }, el("b", {}, v), el("span", {}, label));
 
-  // ---------- Dificultad y salud ----------
+  // ---------- Ruta de lectura y archivos clave ----------
 
-  function renderDifficulty() {
-    const d = C.difficulty(S.data.root, S.data.languages);
-    S.data.level = d.level;
-    const color = LEVEL_COLORS[d.level - 1];
-    const icon = (s) => (s > 0 ? "🔺" : s < 0 ? "🟢" : "▫️");
-    put($("#difficulty"), 
-      el("h2", {}, "🎓 ", t("difficulty")),
-      el("p", { class: "level", style: `--lvl:${color}` }, `${t("levels")[d.level - 1]} · ${d.level}/5`),
-      el("div", { class: "meter", style: `--lvl:${color}`, role: "img", "aria-label": `${d.level}/5` },
-        [1, 2, 3, 4, 5].map((i) => el("i", { class: i <= d.level ? "on" : "" }))),
-      el("ul", { class: "reasons" }, d.reasons.map((r) => el("li", {}, icon(r.sign), " ", t(`r_${r.key}`, { n: fmt(r.n ?? 0) })))),
-    );
+  function tourSteps() {
+    const d = S.data;
+    const steps = C.startSteps(d.root, d.repo.name, L());
+    // Añadimos los archivos clave que la ruta aún no incluye, justo antes de las carpetas de docs/ejemplos.
+    if (d.keys && d.keys.length) {
+      const inTour = new Set(steps.map((s) => s.path));
+      const extra = d.keys.filter((k) => !inTour.has(k.path)).slice(0, 2).map((k) => ({
+        path: k.path, key: true,
+        why: [`Es uno de los archivos más usados del proyecto: lo importan ${k.count} archivos. Mucho de lo demás se apoya en él.`,
+          `One of the most used files in the project: ${k.count} files import it. A lot of the rest leans on it.`][L()],
+      }));
+      const firstDir = steps.findIndex((s) => s.dir);
+      steps.splice(firstDir < 0 ? steps.length : firstDir, 0, ...extra);
+    }
+    return steps;
   }
-
-  function renderHealth() {
-    const checks = C.health(S.data.root, S.data.repo);
-    const ok = checks.filter((c) => c.ok).length;
-    put($("#health"), 
-      el("h2", {}, "🩺 ", t("health")),
-      el("p", { class: "score" }, `${ok}/${checks.length}`, " ", ok === checks.length ? "🏆" : ok >= 6 ? "💪" : ok >= 4 ? "👍" : "🌱"),
-      el("ul", { class: "checks" }, checks.map((c) => el("li", { class: c.ok ? "" : "no" }, c.ok ? "✅ " : "⬜ ", t(`h_${c.key}`)))),
-    );
-  }
-
-  // ---------- Ruta de lectura ----------
 
   function renderTour() {
-    const steps = C.startSteps(S.data.root, S.data.repo.name, L());
+    const steps = tourSteps();
     S.data.steps = steps;
     $("#tourBtn").hidden = !steps.length;
-    put($("#tour"), ...steps.map((s, i) =>
+    put($("#tour"), steps.map((s, i) =>
       el("li", {}, el("button", { type: "button", onclick: () => openTour(i) },
-        el("code", {}, s.dir ? `📁 ${s.path}/` : s.path),
-        el("span", { class: "arrow", "aria-hidden": "true" }, "→"),
+        el("span", {}, el("code", {}, s.dir ? `${s.path}/` : s.path), s.key ? el("span", { class: "tag-key" }, t("keyTag")) : null),
+        el("span", { class: "go", "aria-hidden": "true" }, "→"),
         el("small", {}, s.why)))));
+  }
+
+  function renderKeys() {
+    const d = S.data;
+    if (!d.keys) return; // todavía cargando (buildGraph pinta el progreso)
+    const box = $("#keys");
+    if (!d.keys.length) { put(box, el("p", { class: "note" }, t("keysNone"))); return; }
+    const max = d.keys[0].count;
+    put(box, el("ul", { class: "keys" }, d.keys.map((k) => {
+      const n = C.findNode(d.root, k.path);
+      return el("li", {}, el("button", { type: "button", onclick: () => openFile(k.path) },
+        el("span", {}, el("code", {}, k.path), el("small", {}, `${t("importedBy", { n: k.count })}${n ? ` · ${C.describe(n, L())}` : ""}`)),
+        el("span", { class: "bar", "aria-hidden": "true" }, el("i", { style: `width:${Math.max(6, (k.count / max) * 100)}%` }))));
+    })));
   }
 
   function openTour(i) {
@@ -312,20 +401,61 @@
     showInViewer({ path: s.path, why: s.why });
   }
 
+  // ---------- Cómo ponerlo en marcha ----------
+
+  function cmdBlock(text) {
+    const btn = el("button", { type: "button" }, t("copy"));
+    btn.addEventListener("click", () => copyText(text.replace(/^#.*$/gm, "").trim(), btn, t("copy")));
+    return el("pre", { class: "cmd" }, text, btn);
+  }
+
+  function renderRun() {
+    const d = S.data;
+    const steps = C.runSteps(d.root, d.repo, d.pkg, L());
+    put($("#run"), steps.map((s) => el("li", {}, el("p", {}, s.why), cmdBlock(s.cmd))));
+    // Del README solo enseñamos lo que no hayamos puesto ya en los pasos.
+    const known = new Set(steps.flatMap((s) => s.cmd.split("\n")).map((c) => c.trim()));
+    const cmds = C.readmeCommands(d.readme || "", 12).filter((c) => !known.has(c)).slice(0, 6);
+    put($("#readmeCmds"), cmds.length ? el("div", { class: "readme-cmds" }, el("h3", {}, t("readmeCmds")), cmds.map(cmdBlock)) : null);
+  }
+
+  // ---------- Nivel y buenas prácticas ----------
+
+  function renderDifficulty() {
+    const d = C.difficulty(S.data.root, S.data.languages);
+    S.data.level = d.level;
+    put($("#difficulty"),
+      el("h2", {}, el("span", { class: "num" }), el("span", {}, t("s_level"))),
+      el("p", { class: "level" }, t("levels")[d.level - 1], el("small", {}, `${d.level}/5`)),
+      el("div", { class: "meter", role: "img", "aria-label": `${d.level}/5` }, [1, 2, 3, 4, 5].map((i) => el("i", { class: i <= d.level ? "on" : "" }))),
+      el("ul", { class: "reasons" }, d.reasons.map((r) => el("li", {},
+        el("b", { class: r.sign < 0 ? "minus" : "" }, r.sign > 0 ? "+" : r.sign < 0 ? "−" : "·"),
+        t(`r_${r.key}`, { n: fmt(r.n ?? 0) })))),
+    );
+  }
+
+  function renderHealth() {
+    const checks = C.health(S.data.root, S.data.repo);
+    const ok = checks.filter((c) => c.ok).length;
+    put($("#health"),
+      el("h2", {}, el("span", { class: "num" }), el("span", {}, t("s_health"))),
+      el("p", { class: "score" }, `${ok}`, el("small", {}, ` / ${checks.length}`)),
+      el("ul", { class: "checks" }, checks.map((c) => el("li", { class: c.ok ? "" : "no" }, t(`h_${c.key}`)))),
+    );
+  }
+
   // ---------- Tecnologías y scripts ----------
 
   function renderStack() {
     const stack = C.detectStack(S.data.deps, S.data.paths, L());
     $("#stackCard").hidden = !stack.length;
-    put($("#stack"), ...stack.map((s) =>
-      el("div", { class: "tech" }, el("span", { class: "e", "aria-hidden": "true" }, s.emoji), el("div", {}, el("b", {}, s.name), el("small", {}, s.desc)))));
+    put($("#stack"), stack.flatMap((s) => [el("dt", {}, s.name), el("dd", {}, s.desc)]));
   }
 
   function renderScripts() {
-    const scripts = (S.data.pkg && S.data.pkg.scripts) || {};
-    const entries = Object.entries(scripts).slice(0, 30);
+    const entries = Object.entries((S.data.pkg && S.data.pkg.scripts) || {}).slice(0, 30);
     $("#scriptsCard").hidden = !entries.length;
-    put($("#scripts"), ...entries.flatMap(([name, cmd]) => [
+    put($("#scripts"), entries.flatMap(([name, cmd]) => [
       el("dt", {}, el("code", {}, name)),
       el("dd", {}, C.explainScript(name, String(cmd), L()), el("small", {}, String(cmd))),
     ]));
@@ -336,14 +466,12 @@
   function renderMap() {
     const node = C.findNode(S.data.root, S.mapPath.join("/")) || S.data.root;
     const parts = [S.data.repo.name, ...S.mapPath];
-    put($("#crumbs"), ...parts.flatMap((p, i) => [
+    put($("#crumbs"), parts.flatMap((p, i) => [
       i > 0 ? el("span", { "aria-hidden": "true" }, "/") : null,
-      i < parts.length - 1
-        ? el("button", { type: "button", onclick: () => { S.mapPath = S.mapPath.slice(0, i); renderMap(); } }, i === 0 ? `🏠 ${p}` : p)
-        : el("b", {}, i === 0 ? `🏠 ${p}` : p),
-    ]).filter(Boolean));
+      i < parts.length - 1 ? el("button", { type: "button", onclick: () => { S.mapPath = S.mapPath.slice(0, i); renderMap(); } }, p) : el("b", {}, p),
+    ]));
 
-    // Si la carpeta solo tiene archivos, el tamaño de cada bloque es lo que pesa el archivo.
+    // Si la carpeta solo tiene archivos, cada bloque mide lo que pesa el archivo.
     const kids = C.sortedChildren(node);
     const onlyFiles = kids.every((c) => !c.dir);
     let items = kids.map((c) => ({ node: c, value: c.dir ? Math.max(c.files, 1) : onlyFiles ? Math.max(c.size || 0, 200) : 1 }));
@@ -358,23 +486,23 @@
     const map = $("#map");
     const W = map.clientWidth, H = map.clientHeight;
     map.replaceChildren();
-    C.squarify(items, { x: 0, y: 0, w: W, h: H }).forEach((r, i) => {
+    let dirIndex = 0;
+    C.squarify(items, { x: 0, y: 0, w: W, h: H }).forEach((r) => {
       const n = r.node;
       const isDir = n && n.dir;
       const label = n ? n.name + (isDir ? "/" : "") : t("more", { n: r.more });
       const note = n ? C.describe(n, L()) : "";
+      const color = isDir ? PALETTE[dirIndex++ % PALETTE.length] : null;
       const tile = el(n ? "button" : "div", {
         class: "tile" + (n ? (isDir ? "" : " file") : " more"),
         type: n ? "button" : null,
-        style: `left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;${isDir ? `--c:${PALETTE[i % PALETTE.length]}` : n ? `--ext:${(C.extInfo(n.name) || [0, 0, "#77758f"])[2]}` : ""}`,
-        title: n ? `${n.path}${isDir ? "/" : ""}${isDir ? ` · ${fmt(n.files)} ${t("files")}` : ""}${note ? `\n${note}` : ""}` : label,
-        "aria-label": n ? `${label} ${isDir ? `${n.files} ${t("files")}` : ""}` : label,
+        style: `left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;${color ? `--c:${color}` : n ? `--ext:${(C.extInfo(n.name) || [0, 0, "#8a847a"])[2]}` : ""}`,
+        title: n ? `${n.path}${isDir ? `/ · ${fmt(n.files)} ${t("files")}` : ` · ${kb(n.size || 0)}`}${note ? `\n${note}` : ""}` : label,
       });
       if (r.w > 46 && r.h > 24) {
         tile.append(el("b", {}, label));
-        if (isDir && r.h > 44) tile.append(el("small", {}, `${fmt(n.files)} ${t("files")}`));
-        if (n && !n.dir && r.h > 44) tile.append(el("small", {}, kb(n.size)));
-        if (r.h > 90 && r.w > 150 && note) tile.append(el("small", { style: "margin-top:4px" }, note));
+        if (n && r.h > 44) tile.append(el("small", {}, isDir ? `${fmt(n.files)} ${t("files")}` : kb(n.size || 0)));
+        if (n && r.h > 96 && r.w > 160 && note) tile.append(el("small", { style: "margin-top:6px" }, note));
       }
       if (isDir) tile.addEventListener("click", () => { S.mapPath = n.path.split("/"); renderMap(); });
       else if (n) tile.addEventListener("click", () => openFile(n.path));
@@ -387,31 +515,19 @@
   function rowLabel(c) {
     const note = C.describe(c, L());
     return [
-      el("span", { class: "name" }, c.dir ? `📁 ${c.name}/` : `${fileIcon(c.name)} ${c.name}`),
-      c.dir ? el("span", { class: "note" }, `${fmt(c.files)} ${t("files")}${note ? " · " + note : ""}`) : note ? el("span", { class: "note" }, note) : null,
+      el("span", { class: "name" }, c.dir ? `${c.name}/` : c.name),
+      el("span", { class: "desc-note" }, c.dir ? `${fmt(c.files)} ${t("files")}${note ? ` · ${note}` : ""}` : note),
     ];
   }
 
-  function fileIcon(name) {
-    const x = C.extOf(name);
-    if (/^readme/i.test(name)) return "📘";
-    if (/^license/i.test(name)) return "⚖️";
-    if (K.IMAGES.has(x)) return "🖼️";
-    if (/\.(test|spec)\./.test(name)) return "🧪";
-    if (["json", "yml", "yaml", "toml", "ini", "lock"].includes(x) || name.startsWith(".")) return "⚙️";
-    if (["md", "mdx", "rst", "txt"].includes(x)) return "📝";
-    return "📄";
-  }
-
-  function treeList(node, depth) {
+  function treeList(node) {
     const kids = C.sortedChildren(node);
     const ul = el("ul");
     for (const c of kids.slice(0, TREE_LIMIT)) {
       if (c.dir) {
-        const det = el("details", {}, el("summary", {}, rowLabel(c)));
+        const det = el("details", { class: "dir" }, el("summary", {}, rowLabel(c)));
         let filled = false;
-        const fill = () => { if (!filled && det.open) { filled = true; det.append(treeList(c, depth + 1)); } };
-        det.addEventListener("toggle", fill);
+        det.addEventListener("toggle", () => { if (!filled && det.open) { filled = true; det.append(treeList(c)); } });
         ul.append(el("li", {}, det));
       } else {
         ul.append(el("li", {}, el("button", { class: "row", type: "button", onclick: () => openFile(c.path) }, rowLabel(c))));
@@ -433,14 +549,14 @@
   function renderTree() {
     const q = $("#filter").value.trim().toLowerCase();
     const box = $("#tree");
-    if (!q) { box.replaceChildren(treeList(S.data.root, 0)); return; }
+    if (!q) { put(box, treeList(S.data.root)); return; }
     const hits = C.allFiles(S.data.root).filter((f) => f.path.toLowerCase().includes(q));
-    if (!hits.length) { box.replaceChildren(el("p", { class: "hint" }, t("noResults"))); return; }
+    if (!hits.length) { put(box, el("p", { class: "note" }, t("noResults"))); return; }
     hits.sort((a, b) => (a.name.toLowerCase().includes(q) ? 0 : 1) - (b.name.toLowerCase().includes(q) ? 0 : 1) || a.path.length - b.path.length);
-    box.replaceChildren(el("ul", {}, hits.slice(0, 150).map((f) => {
+    put(box, el("ul", {}, hits.slice(0, 150).map((f) => {
       const note = C.describe(f, L());
       return el("li", {}, el("button", { class: "row", type: "button", onclick: () => openFile(f.path) },
-        el("span", { class: "name" }, `${fileIcon(f.name)} `, highlightMatch(f.path, q)), note ? el("span", { class: "note" }, note) : null));
+        el("span", { class: "name" }, highlightMatch(f.path, q)), note ? el("span", { class: "desc-note" }, note) : null));
     }), hits.length > 150 ? el("li", { class: "more" }, t("treeMore", { n: fmt(hits.length - 150) })) : null));
   }
 
@@ -449,50 +565,50 @@
   function renderContribute() {
     const { repo, gfi, root } = S.data;
     const base = `https://github.com/${repo.full_name}/issues`;
+    const gh = root.children.get(".github");
     const contributing = [...root.children.values()].find((c) => !c.dir && /^contributing/i.test(c.name))
-      || (root.children.get(".github") && [...root.children.get(".github").children.values()].find((c) => /^contributing/i.test(c.name)));
-    put($("#contribute"), 
-      el("h2", {}, "🤝 ", t("contribute")),
-      gfi ? el("p", { class: "contrib-num" }, fmt(gfi)) : null,
+      || (gh && [...gh.children.values()].find((c) => /^contributing/i.test(c.name)));
+    put($("#contribute"),
+      el("h2", {}, el("span", { class: "num" }), el("span", {}, t("s_contribute"))),
+      gfi ? el("p", { class: "big-num" }, fmt(gfi)) : null,
       el("p", {}, gfi ? t("gfi", { n: fmt(gfi) }) : t("gfiNone")),
       el("div", { class: "links" },
-        gfi ? el("a", { class: "button", href: `${base}?q=${encodeURIComponent('is:open is:issue label:"good first issue"')}`, target: "_blank", rel: "noopener" }, "🌱 ", t("seeGfi")) : null,
-        repo.has_issues !== false ? el("a", { class: "button ghost", href: base, target: "_blank", rel: "noopener" }, t("seeIssues")) : null,
-        contributing ? el("button", { class: "ghost", type: "button", onclick: () => openFile(contributing.path) }, "📘 ", t("contributingGuide")) : null),
+        gfi ? el("a", { class: "button primary", href: `${base}?q=${encodeURIComponent('is:open is:issue label:"good first issue"')}`, target: "_blank", rel: "noopener" }, t("seeGfi")) : null,
+        repo.has_issues !== false ? el("a", { class: "button", href: base, target: "_blank", rel: "noopener" }, t("seeIssues")) : null,
+        contributing ? el("button", { type: "button", onclick: () => openFile(contributing.path) }, t("contributingGuide")) : null),
     );
   }
 
   // ---------- Compartir ----------
 
   function cardData() {
-    const { repo, root, languages } = S.data;
-    let folders = 0;
-    C.walk(root, (n) => { if (n.dir) folders++; });
+    const { repo, root, keys } = S.data;
     const top = C.sortedChildren(root).filter((c) => c.dir).slice(0, 12).map((c) => ({ name: c.name, value: c.files }));
     const others = root.files - top.reduce((s, c) => s + c.value, 0);
     if (others > 0) top.push({ name: "…", value: others });
-    const total = Object.values(languages).reduce((a, b) => a + b, 0) || 1;
+    const { total, list } = topLanguages(4);
     return {
-      fullName: repo.full_name, description: repo.description || "", stars: repo.stargazers_count,
-      files: root.files, folders, level: S.data.level, levelName: t("levels")[S.data.level - 1], levelColor: LEVEL_COLORS[S.data.level - 1],
+      fullName: repo.full_name, owner: repo.owner.login, name: repo.name, description: repo.description || "",
+      stars: repo.stargazers_count, files: root.files, level: S.data.level, levelName: t("levels")[S.data.level - 1],
       reading: C.formatDuration(C.readingMinutes(root), L()),
-      langs: Object.entries(languages).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([n, v]) => ({ name: n, pct: v / total, color: langColor(n) })),
+      key: keys && keys[0] ? keys[0].path : null,
+      langs: list.map(([n, v]) => ({ name: langLabel(n), pct: v / (total || 1), color: langColor(n) })),
       blocks: top, palette: PALETTE, url: appUrl().replace(/^https?:\/\//, "").replace(/\/$/, ""),
-      labels: { files: t("card_files"), level: t("card_level"), read: t("card_read"), folders: t("card_folders") },
+      labels: { files: t("card_files"), level: t("card_level"), read: t("card_read"), stars: t("card_stars"), key: t("card_key") },
     };
   }
 
   function renderShare() {
-    const canvas = $("#cardPreview");
-    window.ShareCard.draw(canvas, cardData());
+    const data = cardData();
+    const draw = () => window.ShareCard.draw($("#cardPreview"), data);
+    draw();
+    if (document.fonts && document.fonts.status !== "loaded") document.fonts.ready.then(draw);
     const text = t("tweetText", { repo: S.data.repo.full_name, files: fmt(S.data.root.files), level: t("levels")[S.data.level - 1].toLowerCase() });
     $("#tweetBtn").href = `https://x.com/intent/post?text=${encodeURIComponent(text)}&url=${encodeURIComponent(shareUrl())}`;
     $("#shareBtn").hidden = !navigator.share;
   }
 
-  function canvasBlob() {
-    return new Promise((res) => $("#cardPreview").toBlob(res, "image/png"));
-  }
+  const canvasBlob = () => new Promise((res) => $("#cardPreview").toBlob(res, "image/png"));
 
   async function download() {
     const blob = await canvasBlob();
@@ -504,31 +620,12 @@
   }
 
   async function nativeShare() {
-    const title = `${S.data.repo.full_name} · Mapache 🦝`;
+    const title = `${S.data.repo.full_name} · Mapache`;
     try {
-      const blob = await canvasBlob();
-      const file = new File([blob], "mapache.png", { type: "image/png" });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ title, url: shareUrl(), files: [file] });
-      } else {
-        await navigator.share({ title, url: shareUrl() });
-      }
+      const file = new File([await canvasBlob()], "mapache.png", { type: "image/png" });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ title, url: shareUrl(), files: [file] });
+      else await navigator.share({ title, url: shareUrl() });
     } catch { /* cancelado */ }
-  }
-
-  async function copyLink() {
-    const btn = $("#copyBtn");
-    try {
-      await navigator.clipboard.writeText(shareUrl());
-    } catch {
-      const tmp = el("textarea", { style: "position:fixed;opacity:0" }, shareUrl());
-      document.body.append(tmp);
-      tmp.select();
-      document.execCommand("copy");
-      tmp.remove();
-    }
-    btn.textContent = "✅ " + t("copied");
-    setTimeout(() => { btn.textContent = t("copyLink"); }, 1800);
   }
 
   // ---------- Visor de archivos ----------
@@ -546,7 +643,7 @@
     S.viewer.current = item;
     const node = C.findNode(S.data.root, item.path);
     const tour = S.viewer.tour;
-    const inTour = tour && !S.viewer.stack.length;
+    const inTour = !!tour && !S.viewer.stack.length;
 
     $("#vTitle").textContent = node && node.dir ? `${item.path}/` : item.path;
     $("#vStep").hidden = !inTour;
@@ -555,42 +652,48 @@
     $("#vGithub").href = node && node.dir ? ghTree(item.path) : ghBlob(item.path);
     $("#vPrev").hidden = !inTour || tour.i === 0;
     $("#vNext").hidden = !inTour;
-    if (inTour) $("#vNext").textContent = tour.i === tour.steps.length - 1 ? `${t("finish")} 🎉` : `${t("next")} →`;
+    if (inTour) $("#vNext").textContent = tour.i === tour.steps.length - 1 ? t("finish") : `${t("next")} →`;
 
     const body = $("#vBody");
     body.replaceChildren();
     body.scrollTop = 0;
-    const why = item.why || (node ? C.describe(node, L()) : "");
-    if (why) body.append(el("p", { class: "why" }, "💡 ", why));
+    const why = item.why || (node ? autoWhy(node) : "");
+    if (why) body.append(el("p", { class: "why" }, why));
 
     if (!viewer.open) viewer.showModal();
-
-    if (!node) { body.append(el("p", { class: "hint" }, t("fileError"))); return; }
+    if (!node) { body.append(el("p", { class: "note" }, t("fileError"))); return; }
     if (node.dir) { body.append(folderView(node)); return; }
     fileView(node, body);
   }
 
+  /** Explicación de un archivo cuando no venimos de la ruta: si es clave lo decimos; si solo sabemos el lenguaje, mejor callarse. */
+  function autoWhy(node) {
+    const parts = [];
+    const key = !node.dir && S.data.keys && S.data.keys.find((k) => k.path === node.path);
+    if (key) parts.push([`Archivo clave: lo importan ${key.count} archivos del proyecto.`, `Key file: ${key.count} files in the project import it.`][L()]);
+    const desc = C.describe(node, L());
+    const info = C.extInfo(node.name);
+    if (desc && (node.dir || !info || desc !== info[L()])) parts.push(desc);
+    return parts.join(" ");
+  }
+
   function folderView(node) {
     return el("div", {},
-      el("p", { class: "hint" }, t("folderContents")),
+      el("h4", { class: "hint" }, t("folderContents")),
       el("ul", { class: "folder-list" }, C.sortedChildren(node).slice(0, 100).map((c) =>
-        el("li", {}, el("button", {
-          type: "button",
-          onclick: () => showInViewer({ path: c.path }, { push: true }),
-        }, rowLabel(c))))));
+        el("li", {}, el("button", { type: "button", onclick: () => showInViewer({ path: c.path }, { push: true }) }, rowLabel(c))))));
   }
+
+  const jump = (path, label, title) => el("button", { class: "tag", type: "button", title, onclick: () => showInViewer({ path }, { push: true }) }, label || path);
 
   async function fileView(node, body) {
     const x = C.extOf(node.name);
     const path = node.path;
-    if (K.IMAGES.has(x)) {
-      body.append(el("img", { class: "preview-img", src: rawUrl(path), alt: node.name }));
-      return;
-    }
-    if (K.BINARY.has(x)) { body.append(el("p", { class: "hint" }, "📦 ", t("binary"))); return; }
-    if ((node.size || 0) > MAX_FILE_BYTES) { body.append(el("p", { class: "hint" }, "🐘 ", t("tooBig"))); return; }
+    if (K.IMAGES.has(x)) { body.append(el("img", { class: "preview-img", src: rawUrl(path), alt: node.name })); return; }
+    if (K.BINARY.has(x)) { body.append(el("p", { class: "note" }, t("binary"))); return; }
+    if ((node.size || 0) > MAX_FILE_BYTES) { body.append(el("p", { class: "note" }, t("tooBig"))); return; }
 
-    const loading = el("p", { class: "hint" }, t("loadingFile"));
+    const loading = el("p", { class: "note" }, t("loadingFile"));
     body.append(loading);
     let text;
     try {
@@ -599,60 +702,40 @@
       loading.textContent = t("fileError");
       return;
     }
-    if (S.viewer.current.path !== path) return; // el usuario ya cambió de archivo
+    if (!S.viewer.current || S.viewer.current.path !== path) return; // ya se cambió de archivo
     loading.remove();
-
-    if (/\u0000/.test(text.slice(0, 2000))) { body.append(el("p", { class: "hint" }, "📦 ", t("binary"))); return; }
+    if (/\u0000/.test(text.slice(0, 2000))) { body.append(el("p", { class: "note" }, t("binary"))); return; }
 
     const a = C.analyzeCode(text, x);
-    body.append(el("div", { class: "meta" },
-      el("span", { class: "badge" }, `📏 ${t("lines", { n: fmt(a.lines) })}`),
-      a.functions.length ? el("span", { class: "badge" }, `🔧 ${a.functions.length} ${t("functions").toLowerCase()}`) : null,
-      a.todos ? el("span", { class: "badge" }, `📌 ${t("todos", { n: a.todos })}`) : null));
+    const raw = C.analyzeCode(text, x, { raw: true }).imports;
+    const exists = (p) => { const n = C.findNode(S.data.root, p); return !!n && !n.dir; };
+    const usedBy = S.data.graph && S.data.graph.inbound.get(path);
 
-    const facts = el("div", { class: "facts" });
-    if (a.imports.length) {
-      facts.append(el("h4", {}, t("imports")), el("div", { class: "tags" }, a.imports.map((imp) => {
-        const why = C.explainImport(imp, L());
-        const local = /^[./]/.test(imp) ? resolveLocal(path, imp) : null;
-        return local
-          ? el("button", { class: "tag ghost small", type: "button", title: why, onclick: () => showInViewer({ path: local }, { push: true }) }, `↪ ${imp}`)
-          : el("span", { class: "tag", title: why || null }, why ? `${imp} ℹ️` : imp);
-      })));
+    const facts = el("dl", { class: "facts" });
+    const addFact = (label, ...items) => facts.append(el("dt", {}, label), el("dd", {}, ...items));
+    addFact(t("size"), el("span", {}, `${t("lines", { n: fmt(a.lines) })} · ${kb(node.size || text.length)}`), a.todos ? el("span", { class: "tag" }, t("todos", { n: a.todos })) : null);
+    if (usedBy && usedBy.size) {
+      addFact(t("usedBy"), [...usedBy].sort().slice(0, 30).map((p) => jump(p)), usedBy.size > 30 ? el("span", {}, `+${usedBy.size - 30}`) : null);
     }
-    if (a.classes.length) facts.append(el("h4", {}, t("classes")), el("div", { class: "tags" }, a.classes.map((c) => el("span", { class: "tag" }, c))));
-    if (a.functions.length) facts.append(el("h4", {}, t("functions")), el("div", { class: "tags" }, a.functions.map((f) => el("span", { class: "tag" }, `${f}()`))));
-    if (facts.childNodes.length) body.append(facts);
+    if (raw.length) {
+      const seen = new Set();
+      const tags = [];
+      for (const spec of raw) {
+        const local = C.resolveImport(path, spec, exists);
+        const label = local ? spec : C.normalizeImport(spec, x);
+        if (seen.has(label)) continue;
+        seen.add(label);
+        const why = C.explainImport(label, L());
+        tags.push(local ? jump(local, spec, local) : el("span", { class: "tag", title: why || null }, label));
+      }
+      addFact(t("imports"), tags);
+    }
+    if (a.classes.length) addFact(t("classes"), a.classes.map((c) => el("span", { class: "tag" }, c)));
+    if (a.functions.length) addFact(t("functions"), a.functions.map((f) => el("span", { class: "tag" }, `${f}()`)));
+    body.append(facts);
 
     if (["md", "mdx", "markdown"].includes(x) || /^readme$/i.test(node.name)) body.append(markdownView(text, path));
     else body.append(codeView(text, x));
-  }
-
-  /** Convierte "./utils" desde "lib/app.js" en una ruta real del repo (probando extensiones). */
-  function resolveLocal(from, spec) {
-    const dir = from.split("/").slice(0, -1);
-    const parts = spec.startsWith("/") ? spec.slice(1).split("/") : [...dir, ...spec.split("/")];
-    const out = [];
-    for (const p of parts) {
-      if (!p || p === ".") continue;
-      if (p === "..") out.pop(); else out.push(p);
-    }
-    const base = out.join("/");
-    const candidates = [base, ...["js", "ts", "jsx", "tsx", "mjs", "cjs", "vue", "svelte", "py", "json"].map((e) => `${base}.${e}`),
-      ...["index.js", "index.ts", "index.jsx", "index.tsx", "__init__.py"].map((f) => `${base}/${f}`)];
-    // Python: "from .views import x" → views.py
-    if (/^\.+[\w.]*$/.test(spec)) {
-      const dots = spec.match(/^\.+/)[0].length;
-      const pyDir = dir.slice(0, dir.length - (dots - 1));
-      const mod = spec.slice(dots).split(".").filter(Boolean);
-      const b = [...pyDir, ...mod].join("/");
-      candidates.push(`${b}.py`, `${b}/__init__.py`);
-    }
-    for (const c of candidates) {
-      const n = C.findNode(S.data.root, c);
-      if (n && !n.dir) return c;
-    }
-    return null;
   }
 
   function markdownView(text, path) {
@@ -662,8 +745,8 @@
       const baseDir = path.split("/").slice(0, -1).join("/");
       const resolve = (u, toRaw) => {
         if (!u || /^(https?:|mailto:|#|data:)/i.test(u)) return u;
-        const clean = new URL(u, `https://x.invalid/${baseDir ? baseDir + "/" : ""}`).pathname.slice(1);
-        return toRaw ? rawUrl(decodeURIComponent(clean)) : ghBlob(decodeURIComponent(clean));
+        const clean = decodeURIComponent(new URL(u, `https://x.invalid/${baseDir ? baseDir + "/" : ""}`).pathname.slice(1));
+        return toRaw ? rawUrl(clean) : ghBlob(clean);
       };
       box.querySelectorAll("img").forEach((img) => { img.src = resolve(img.getAttribute("src"), true); img.loading = "lazy"; });
       box.querySelectorAll("a").forEach((a) => {
@@ -682,7 +765,7 @@
     if (truncated) lines = lines.slice(0, VIEW_LINES);
     const src = lines.join("\n");
     const code = el("code", {});
-    const alias = { jsx: "javascript", tsx: "typescript", mjs: "javascript", cjs: "javascript", mts: "typescript", vue: "xml", svelte: "xml", astro: "xml", ejs: "xml", htm: "xml", html: "xml", yml: "yaml", h: "c", hpp: "cpp", cc: "cpp", kts: "kotlin", rs: "rust", py: "python", rb: "ruby", sh: "bash", zsh: "bash", md: "markdown" };
+    const alias = { jsx: "javascript", tsx: "typescript", mjs: "javascript", cjs: "javascript", mts: "typescript", cts: "typescript", vue: "xml", svelte: "xml", astro: "xml", ejs: "xml", htm: "xml", html: "xml", yml: "yaml", h: "c", hpp: "cpp", cc: "cpp", kts: "kotlin", rs: "rust", py: "python", rb: "ruby", sh: "bash", zsh: "bash", md: "markdown" };
     const lang = alias[x] || x;
     if (window.hljs && lang && hljs.getLanguage(lang) && src.length < 400000) {
       code.className = "hljs";
@@ -690,10 +773,9 @@
     } else {
       code.textContent = src;
     }
-    const gutter = el("pre", { class: "gutter", "aria-hidden": "true" }, lines.map((_, i) => i + 1).join("\n"));
     return el("div", {},
-      truncated ? el("p", { class: "hint" }, t("shownLines", { n: fmt(VIEW_LINES) })) : null,
-      el("div", { class: "code" }, gutter, el("pre", {}, code)));
+      truncated ? el("p", { class: "note" }, t("shownLines", { n: fmt(VIEW_LINES) })) : null,
+      el("div", { class: "code" }, el("pre", { class: "gutter", "aria-hidden": "true" }, lines.map((_, i) => i + 1).join("\n")), el("pre", {}, code)));
   }
 
   function viewerNav(delta) {
@@ -713,6 +795,7 @@
     const prev = S.viewer.stack.pop();
     if (prev) { S.viewer.current = null; showInViewer(prev); }
   });
+  $("#vCopy").addEventListener("click", (e) => { if (S.viewer.current) copyText(fileUrl(S.viewer.current.path), e.currentTarget, t("copyFileLink")); });
   viewer.addEventListener("click", (e) => { if (e.target === viewer) viewer.close(); });
   viewer.addEventListener("keydown", (e) => {
     if (e.target.closest("input, textarea")) return;
@@ -720,7 +803,24 @@
     if (e.key === "ArrowLeft") viewerNav(-1);
   });
 
-  // ---------- Historial, idioma, marcador ----------
+  // ---------- Portada, historial, idioma, marcador ----------
+
+  const EXAMPLES = ["expressjs/express", "pallets/flask", "sveltejs/svelte", "microsoft/vscode"];
+
+  function renderLanding() {
+    const ex = EXAMPLES.map((r) => el("a", { class: "ex", href: `?repo=${r}` }, r));
+    put($("#examples"), `${t("tryWith")} `, ex[0], ", ", ex[1], ", ", ex[2], ` ${t("or")} `, ex[3], ".");
+    put($("#doesList"), t("doesList").map((s) => el("li", {}, s)));
+    put($("#doesNotList"), t("doesNotList").map((s) => el("li", {}, s)));
+    // Mini mapa de la muestra (las carpetas reales de express)
+    const box = $("#spMap");
+    if (box && !box.childElementCount) {
+      const blocks = [["test", 113], ["examples", 79], ["lib", 6], [".github", 6], ["benchmarks", 5], ["…", 7]].map(([name, value]) => ({ name, value }));
+      C.squarify(blocks, { x: 0, y: 0, w: 100, h: 100 }).forEach((r, i) => {
+        box.append(el("div", { style: `left:${r.x}%;top:${r.y}%;width:${r.w}%;height:${r.h}%;background:${r.name === "…" ? "#8a847a" : PALETTE[i % PALETTE.length]}` }, r.w > 12 && r.h > 14 ? `${r.name}/` : ""));
+      });
+    }
+  }
 
   function remember(name) {
     let list = [];
@@ -735,7 +835,7 @@
     try { list = JSON.parse(store.get("mapache-recent") || "[]"); } catch { /* nada */ }
     const box = $("#recent");
     box.hidden = !list.length;
-    box.replaceChildren(el("span", {}, t("recent")), ...list.map((n) => el("a", { class: "chip", href: `?repo=${encodeURIComponent(n).replace("%2F", "/")}` }, n)));
+    put(box, `${t("recent")} `, list.flatMap((n, i) => [i ? ", " : null, el("a", { class: "ex", href: `?repo=${n}` }, n)]));
   }
 
   function applyStaticText() {
@@ -745,16 +845,16 @@
     $("#langBtn").textContent = t("langName");
     $("#vClose").setAttribute("aria-label", t("close"));
     $("#filter").setAttribute("aria-label", t("search"));
-    $("#bookmarklet").textContent = t("bookmarkletBtn");
+    renderLanding();
   }
 
   function setupBookmarklet() {
     const target = JSON.stringify(appUrl());
     const msg = JSON.stringify(t("bookmarkletAlert"));
-    const code = `(()=>{const p=location.pathname.split('/').filter(Boolean);if(location.hostname!=='github.com'||p.length<2){alert(${msg});return}location.href=${target}+'?repo='+p[0]+'/'+p[1]})()`;
+    const code = `(()=>{const p=location.pathname.split('/').filter(Boolean);if(location.hostname!=='github.com'||p.length<2){alert(${msg});return}location.href=${target}+'?repo='+p[0]+'/'+p[1]+(p[2]==='blob'||p[2]==='tree'?'&branch='+p[3]:'')+(p[2]==='blob'?'&file='+encodeURIComponent(p.slice(4).join('/')):'')})()`;
     const a = $("#bookmarklet");
     a.setAttribute("href", `javascript:${encodeURI(code)}`);
-    a.onclick = (e) => { e.preventDefault(); a.textContent = "👆 " + t("bookmarkletDrag"); setTimeout(() => { a.textContent = t("bookmarkletBtn"); }, 2200); };
+    a.onclick = (e) => { e.preventDefault(); a.textContent = t("bookmarkletDrag"); setTimeout(() => { a.textContent = t("bookmarkletBtn"); }, 2200); };
   }
 
   // ---------- Arranque ----------
@@ -764,7 +864,7 @@
   $("#tourBtn").addEventListener("click", () => openTour(0));
   $("#downloadBtn").addEventListener("click", download);
   $("#shareBtn").addEventListener("click", nativeShare);
-  $("#copyBtn").addEventListener("click", copyLink);
+  $("#copyBtn").addEventListener("click", (e) => copyText(shareUrl(), e.currentTarget, t("copyLink")));
   $("#langBtn").addEventListener("click", () => {
     S.lang = S.lang === "es" ? "en" : "es";
     store.set("mapache-lang", S.lang);
@@ -782,10 +882,10 @@
     if (v) store.set("mapache-token", v); else store.del("mapache-token");
   });
 
-  // Enlaces de ejemplo sin recargar la página
+  // Los enlaces de ejemplo cargan sin recargar la página
   document.addEventListener("click", (e) => {
-    const a = e.target.closest("a.chip");
-    if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    const a = e.target.closest("a.ex");
+    if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
     const repo = new URL(a.href).searchParams.get("repo");
     if (repo) { e.preventDefault(); $("#q").value = repo; explain(repo); }
   });
@@ -798,7 +898,7 @@
   });
 
   let resizeTimer;
-  let lastWidth = $("#map").clientWidth;
+  let lastWidth = 0;
   window.addEventListener("resize", () => {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
@@ -813,16 +913,17 @@
     if (repo) {
       const branch = params.get("branch");
       $("#q").value = repo;
-      explain(branch ? `${repo}/tree/${branch}` : repo, { push });
+      explain(branch ? `${repo}/tree/${branch}` : repo, { push, file: params.get("file") });
     } else {
       S.data = null;
+      loadSeq++;
       document.body.classList.remove("has-repo");
       $("#out").hidden = true;
-      document.title = "Mapache 🦝";
+      document.title = "Mapache · Por dónde empezar a leer cualquier repo de GitHub";
       setStatus("");
     }
   }
-  window.addEventListener("popstate", () => fromUrl({ push: false }));
+  window.addEventListener("popstate", () => { if (viewer.open) viewer.close(); fromUrl({ push: false }); });
 
   applyStaticText();
   setupBookmarklet();

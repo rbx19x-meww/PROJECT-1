@@ -1,4 +1,4 @@
-name: 🐛 Algo no funciona / Bug
+name: Algo no funciona / Bug
 description: Mapache se equivocó o falló con algún repo
 labels: [bug]
 body:

@@ -184,3 +184,84 @@ test("squarify llena el rectángulo sin salirse", () => {
   assert.deepEqual(C.squarify([], { x: 0, y: 0, w: 10, h: 10 }), []);
   assert.deepEqual(C.squarify([{ value: 0 }], { x: 0, y: 0, w: 10, h: 10 }), []);
 });
+
+test("languagesFromTree suma bytes de código e ignora lo generado", () => {
+  const root = C.buildTree(tree(["a.js", "b.ts", "c.md", "dist/x.js", "y.min.js", "p.py"], { "a.js": 100, "b.ts": 50, "c.md": 999, "dist/x.js": 999, "y.min.js": 999, "p.py": 10 }), "x");
+  assert.deepEqual(C.languagesFromTree(root), { JavaScript: 100, TypeScript: 50, Python: 10 });
+});
+
+test("readmeSummary encuentra el primer párrafo real", () => {
+  const md = `<p align="center"><img src="logo.png"></p>
+
+# Flask
+
+[![PyPI](https://img.shields.io/pypi/v/flask)](https://pypi.org)
+
+Flask is a lightweight [WSGI] web application framework. It is designed to make getting started **quick and easy**, with the ability to scale up to complex applications.
+
+## Install
+`;
+  assert.equal(C.readmeSummary(md), "Flask is a lightweight WSGI web application framework. It is designed to make getting started quick and easy, with the ability to scale up to complex applications.");
+  assert.equal(C.readmeSummary(""), "");
+  assert.equal(C.readmeSummary("# Solo un título"), "");
+  const long = "Esto es una frase de prueba bastante larga. ".repeat(20);
+  assert.ok(C.readmeSummary(long, 120).length <= 121);
+});
+
+test("readmeCommands saca comandos de los bloques de código", () => {
+  const md = "Instala:\n\n```bash\n$ npm install express\n# comentario\nnode app.js\n```\n\n```js\nnpm run fake\n```\n\n```\npip install flask\n```";
+  assert.deepEqual(C.readmeCommands(md), ["npm install express", "pip install flask"]);
+});
+
+test("runSteps: proyecto Node con pnpm", () => {
+  const root = C.buildTree(tree(["package.json", "pnpm-lock.yaml", "src/index.ts"]), "app");
+  const steps = C.runSteps(root, { full_name: "a/app", name: "app" }, { scripts: { dev: "vite", test: "vitest" } }, ES).map((s) => s.cmd);
+  assert.deepEqual(steps, ["git clone https://github.com/a/app.git\ncd app", "pnpm install", "pnpm run dev", "pnpm test"]);
+});
+
+test("runSteps: Python con uv usa uv run", () => {
+  const steps = C.runSteps(C.buildTree(tree(["pyproject.toml", "uv.lock", "tests/test_a.py"]), "x"), { full_name: "a/x", name: "x" }, null, ES).map((s) => s.cmd);
+  assert.deepEqual(steps.slice(1), ["uv sync", "uv run pytest"]);
+});
+
+test("runSteps: Python, Go y web estática", () => {
+  const py = C.runSteps(C.buildTree(tree(["requirements.txt", "app.py"]), "x"), { full_name: "a/x", name: "x" }, null, EN).map((s) => s.cmd);
+  assert.deepEqual(py.slice(1), ["python -m venv .venv\nsource .venv/bin/activate", "pip install -r requirements.txt", "python app.py"]);
+  const go = C.runSteps(C.buildTree(tree(["go.mod", "cmd/server/main.go"]), "x"), { full_name: "a/x", name: "x" }, null, EN).map((s) => s.cmd);
+  assert.equal(go[1], "go run ./cmd/server");
+  const web = C.runSteps(C.buildTree(tree(["index.html"]), "x"), { full_name: "a/x", name: "x" }, null, ES);
+  assert.match(web[1].cmd, /http\.server/);
+});
+
+test("resolveImport entiende rutas relativas, alias y Python", () => {
+  const files = new Set(["lib/a.js", "lib/b/index.js", "src/utils.ts", "src/flask/app.py", "src/flask/__init__.py", "src/flask/json/__init__.py", "pkg/views.py"]);
+  const ex = (p) => files.has(p);
+  assert.equal(C.resolveImport("lib/x.js", "./a", ex), "lib/a.js");
+  assert.equal(C.resolveImport("lib/x.js", "./b", ex), "lib/b/index.js");
+  assert.equal(C.resolveImport("lib/deep/x.js", "../a.js", ex), "lib/a.js");
+  assert.equal(C.resolveImport("src/x.ts", "./utils.js", ex), "src/utils.ts");
+  assert.equal(C.resolveImport("app/page.tsx", "@/utils", ex), "src/utils.ts");
+  assert.equal(C.resolveImport("lib/x.js", "express", ex), null);
+  assert.equal(C.resolveImport("pkg/main.py", ".views", ex), "pkg/views.py");
+  assert.equal(C.resolveImport("src/flask/cli.py", "flask.app", ex), "src/flask/app.py");
+  assert.equal(C.resolveImport("src/flask/cli.py", ".json", ex), "src/flask/json/__init__.py");
+  assert.equal(C.resolveImport("src/flask/cli.py", "os", ex), null);
+});
+
+test("importGraph y keyFiles encuentran el corazón del proyecto", () => {
+  const texts = new Map([
+    ["src/a.js", "import u from './utils'; import x from 'react';"],
+    ["src/b.js", "const u = require('./utils.js');"],
+    ["src/c.js", "export * from './utils'; import b from './b'"],
+    ["src/utils.js", "export const x = 1;"],
+  ]);
+  const files = new Set(texts.keys());
+  const g = C.importGraph(texts, (p) => files.has(p));
+  assert.deepEqual([...g.inbound.get("src/utils.js")].sort(), ["src/a.js", "src/b.js", "src/c.js"]);
+  assert.deepEqual(C.keyFiles(g), [{ path: "src/utils.js", count: 3 }]);
+});
+
+test("graphCandidates prefiere el código principal y evita tests", () => {
+  const root = C.buildTree(tree(["src/a.ts", "src/a.test.ts", "test/x.js", "examples/e.js", "scripts/build.js", "src/deep/b.ts"]), "x");
+  assert.deepEqual(C.graphCandidates(root), ["src/a.ts", "src/deep/b.ts", "scripts/build.js"]);
+});

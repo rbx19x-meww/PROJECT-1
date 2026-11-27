@@ -1,7 +1,7 @@
 {
   "name": "mapache",
-  "version": "1.0.0",
-  "description": "Entiende cualquier repo de GitHub en 10 segundos: mapa visual, ruta de lectura y cada archivo explicado.",
+  "version": "2.0.0",
+  "description": "Por dónde empezar a leer cualquier repo de GitHub: ruta de lectura, archivos clave, cómo arrancarlo y cada archivo explicado. Sin IA.",
   "private": true,
   "license": "MIT",
   "scripts": {

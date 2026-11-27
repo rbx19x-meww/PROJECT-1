@@ -1,6 +1,6 @@
-# Cómo colaborar con Mapache 🦝
+# Cómo colaborar con Mapache
 
-¡Gracias por querer ayudar! Aquí cualquier aporte cuenta, aunque sea de una línea.
+Gracias por querer ayudar. Aquí cuenta cualquier aporte, aunque sea de una línea.
 
 ## La forma más fácil: enséñale algo al mapache
 
@@ -14,14 +14,14 @@ hooks: ["Hooks de React: lógica reutilizable entre componentes.", "React hooks:
 zustand: ["🐻", "Zustand: estado global sencillo.", "Zustand: simple global state."],
 ```
 
-¿Has explorado un repo y Mapache no reconocía algo? Añádelo y abre un PR. 🙌
+¿Has explorado un repo y Mapache no reconocía algo? Añádelo y abre un PR.
 
 ## Otras formas de ayudar
 
-- 🐛 **Avisar de un fallo:** abre un issue con el repo que estabas explorando.
-- 💡 **Proponer una idea:** abre un issue de tipo "Idea".
-- 🌍 **Traducir:** los textos de la interfaz están en [`js/i18n.js`](js/i18n.js).
-- ⭐ **Compartirlo:** una estrella o un post ayudan muchísimo.
+- **Avisar de un fallo:** abre un issue y di qué repo estabas mirando.
+- **Proponer una idea:** abre un issue de tipo "Idea".
+- **Traducir:** los textos de la interfaz están en [`js/i18n.js`](js/i18n.js).
+- **Compartirlo:** una estrella o un post ayudan mucho.
 
 ## Trabajar en local
 
@@ -39,5 +39,5 @@ No hay que compilar nada. Reglas sencillas:
 
 ---
 
-**English:** contributions are very welcome! The easiest one is teaching Mapache new folders, files, libraries or scripts in
+**English:** contributions are very welcome. The easiest one is teaching Mapache new folders, files, libraries or scripts in
 `js/knowledge.js` (each entry has a Spanish and an English text). Run it locally with `python3 -m http.server` and test with `npm test`.

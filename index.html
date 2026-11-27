@@ -3,140 +3,172 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mapache 🦝 · Entiende cualquier repo de GitHub</title>
-  <meta name="description" content="Pega cualquier repo de GitHub y descubre cómo está organizado, por dónde empezar a leer y qué hace cada archivo. Gratis, sin cuenta y de código abierto.">
-  <meta name="theme-color" content="#5b4bdb">
+  <title>Mapache · Por dónde empezar a leer cualquier repo de GitHub</title>
+  <meta name="description" content="Pega un repo de GitHub y Mapache te da una ruta de lectura, los archivos clave, un mapa de carpetas y cómo arrancarlo. Sin IA, sin cuenta y de código abierto.">
+  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#151410" media="(prefers-color-scheme: dark)">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Mapache 🦝 · Entiende cualquier repo de GitHub">
-  <meta property="og:description" content="Mapa visual, ruta de lectura guiada y cada archivo explicado. Pega un repo y listo.">
+  <meta property="og:title" content="Mapache · Por dónde empezar a leer cualquier repo de GitHub">
+  <meta property="og:description" content="Ruta de lectura, archivos clave, mapa de carpetas y cómo arrancarlo. Sin IA: todo sale del propio repo.">
   <meta property="og:image" content="https://rbx19x-meww.github.io/mapache/assets/og.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/fraunces.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/plex-sans-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="css/style.css">
   <link rel="stylesheet" href="vendor/hljs-light.min.css" media="(prefers-color-scheme: light)">
   <link rel="stylesheet" href="vendor/hljs-dark.min.css" media="(prefers-color-scheme: dark)">
 </head>
 <body>
-  <a class="skip" href="#q" data-i18n="explain">Explorar</a>
-  <nav class="topbar">
-    <a class="brand" href="./" aria-label="Mapache"><span class="logo" aria-hidden="true">🦝</span> Mapache</a>
-    <button id="langBtn" class="ghost small" type="button">English</button>
-  </nav>
-
-  <header class="hero" id="hero">
-    <div class="mascot" aria-hidden="true">🦝</div>
-    <h1><span data-i18n="h1a">Entiende cualquier repo</span><br><span class="grad" data-i18n="h1b">en 10 segundos</span></h1>
-    <p class="tagline" data-i18n="tagline"></p>
-    <form id="form" class="search" role="search">
-      <label for="q" class="sr-only">Repo</label>
-      <input id="q" type="text" data-i18n-placeholder="placeholder" autocomplete="off" autocapitalize="off" spellcheck="false" required>
-      <button type="submit" data-i18n="explain">Explorar</button>
-    </form>
-    <p class="chips-line"><span data-i18n="tryWith"></span>
-      <a class="chip" href="?repo=expressjs/express">🚂 express</a>
-      <a class="chip" href="?repo=pallets/flask">🌶️ flask</a>
-      <a class="chip" href="?repo=sveltejs/svelte">🧡 svelte</a>
-      <a class="chip" href="?repo=microsoft/vscode">💙 vscode</a>
-    </p>
-    <p class="chips-line" id="recent" hidden></p>
-    <details class="token">
-      <summary data-i18n="tokenSummary"></summary>
-      <p><span data-i18n="tokenHelp"></span> <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener" data-i18n="tokenLink"></a></p>
-      <input id="token" type="password" placeholder="github_pat_…" autocomplete="off" aria-label="GitHub token">
-    </details>
+  <header class="top">
+    <a class="brand" href="./"><img src="assets/logo.svg" alt="" width="34" height="34"> Mapache</a>
+    <nav>
+      <button id="langBtn" class="link" type="button">English</button>
+      <a href="https://github.com/rbx19x-meww/mapache">GitHub</a>
+    </nav>
   </header>
 
-  <section class="features" id="features">
-    <article><span>🗺️</span><h3 data-i18n="f1t"></h3><p data-i18n="f1d"></p></article>
-    <article><span>🚶</span><h3 data-i18n="f2t"></h3><p data-i18n="f2d"></p></article>
-    <article><span>🔍</span><h3 data-i18n="f3t"></h3><p data-i18n="f3d"></p></article>
-    <article><span>📸</span><h3 data-i18n="f4t"></h3><p data-i18n="f4d"></p></article>
+  <section class="hero" id="hero">
+    <div class="hero-text">
+      <p class="kicker" data-i18n="kicker"></p>
+      <h1 data-i18n="h1"></h1>
+      <p class="lede" data-i18n="lede"></p>
+      <form id="form" class="search" role="search">
+        <label for="q" class="sr-only">Repo</label>
+        <input id="q" type="text" data-i18n-placeholder="placeholder" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        <button type="submit" class="primary" data-i18n="explain"></button>
+      </form>
+      <p class="examples" id="examples"></p>
+      <p class="examples" id="recent" hidden></p>
+    </div>
+    <figure class="specimen" id="specimen" aria-hidden="true">
+      <div class="sp-card">
+        <div class="sp-head"><b>expressjs/express</b><span>216 archivos · Fácil</span></div>
+        <div class="sp-map" id="spMap"></div>
+        <ol class="sp-tour">
+          <li><code>Readme.md</code></li>
+          <li><code>package.json</code></li>
+          <li><code>index.js</code></li>
+          <li><code>lib/express.js</code></li>
+        </ol>
+      </div>
+      <figcaption data-i18n="specimenCaption"></figcaption>
+    </figure>
+  </section>
+
+  <section class="about" id="about">
+    <h2 data-i18n="whatTitle"></h2>
+    <div class="cols">
+      <div><h3 data-i18n="does"></h3><ul id="doesList" class="plain"></ul></div>
+      <div><h3 data-i18n="doesNot"></h3><ul id="doesNotList" class="plain not"></ul></div>
+    </div>
   </section>
 
   <noscript><p class="status">Mapache necesita JavaScript para funcionar. / Mapache needs JavaScript to work.</p></noscript>
   <div id="status" class="status" role="status" aria-live="polite"></div>
 
   <main id="out" hidden>
-    <section class="card summary" id="summary"></section>
+    <section class="sheet summary" id="summary"></section>
 
-    <div class="grid2">
-      <section class="card" id="difficulty"></section>
-      <section class="card" id="health"></section>
-    </div>
-
-    <section class="card" id="tourCard">
-      <div class="card-head">
-        <h2>🚶 <span data-i18n="tour"></span></h2>
-        <button id="tourBtn" type="button" data-i18n="startTour"></button>
+    <section class="sheet" id="tourCard">
+      <div class="sheet-head">
+        <h2><span class="num"></span> <span data-i18n="s_tour"></span></h2>
+        <button id="tourBtn" type="button" class="primary" data-i18n="startTour"></button>
       </div>
-      <p class="hint" data-i18n="tourHint"></p>
+      <p class="hint" data-i18n="s_tourHint"></p>
       <ol id="tour" class="tour"></ol>
     </section>
 
-    <section class="card" id="stackCard" hidden>
-      <h2>🧰 <span data-i18n="stack"></span></h2>
-      <div id="stack" class="stack"></div>
+    <section class="sheet" id="keysCard">
+      <h2><span class="num"></span> <span data-i18n="s_keys"></span></h2>
+      <p class="hint" data-i18n="s_keysHint"></p>
+      <div id="keys"></div>
     </section>
 
-    <section class="card" id="scriptsCard" hidden>
-      <h2>⌨️ <span data-i18n="scripts"></span></h2>
-      <p class="hint" data-i18n="scriptsHint"></p>
-      <dl id="scripts" class="scripts"></dl>
+    <section class="sheet" id="runCard">
+      <h2><span class="num"></span> <span data-i18n="s_run"></span></h2>
+      <p class="hint" data-i18n="s_runHint"></p>
+      <ol id="run" class="run"></ol>
+      <div id="readmeCmds"></div>
     </section>
 
-    <section class="card">
-      <h2>🗺️ <span data-i18n="map"></span></h2>
-      <p class="hint" data-i18n="mapHint"></p>
+    <div class="pair">
+      <section class="sheet" id="difficulty"></section>
+      <section class="sheet" id="health"></section>
+    </div>
+
+    <div class="pair">
+      <section class="sheet" id="stackCard">
+        <h2><span class="num"></span> <span data-i18n="s_stack"></span></h2>
+        <dl id="stack" class="defs"></dl>
+      </section>
+      <section class="sheet" id="scriptsCard">
+        <h2><span class="num"></span> <span data-i18n="s_scripts"></span></h2>
+        <p class="hint" data-i18n="s_scriptsHint"></p>
+        <dl id="scripts" class="defs"></dl>
+      </section>
+    </div>
+
+    <section class="sheet">
+      <h2><span class="num"></span> <span data-i18n="s_map"></span></h2>
+      <p class="hint" data-i18n="s_mapHint"></p>
       <div id="crumbs" class="crumbs"></div>
       <div id="map" class="map"></div>
     </section>
 
-    <section class="card">
-      <h2>📁 <span data-i18n="tree"></span></h2>
-      <input id="filter" class="filter" type="search" data-i18n-placeholder="search" autocomplete="off" aria-label="Buscar">
+    <section class="sheet">
+      <h2><span class="num"></span> <span data-i18n="s_files"></span></h2>
+      <input id="filter" class="filter" type="search" data-i18n-placeholder="search" autocomplete="off">
       <div id="tree" class="tree"></div>
     </section>
 
-    <div class="grid2">
-      <section class="card" id="contribute"></section>
-      <section class="card share" id="shareCard">
-        <h2>📸 <span data-i18n="share"></span></h2>
+    <div class="pair">
+      <section class="sheet" id="contribute"></section>
+      <section class="sheet share" id="shareCard">
+        <h2><span class="num"></span> <span data-i18n="s_share"></span></h2>
         <p class="hint" data-i18n="shareHint"></p>
-        <canvas id="cardPreview" width="1200" height="630" aria-label="Tarjeta del repo"></canvas>
+        <canvas id="cardPreview" width="1200" height="630"></canvas>
         <div class="row">
+          <button id="copyBtn" type="button" class="primary" data-i18n="copyLink"></button>
           <button id="downloadBtn" type="button" data-i18n="download"></button>
-          <button id="shareBtn" type="button" class="ghost" data-i18n="shareBtn" hidden></button>
-          <button id="copyBtn" type="button" class="ghost" data-i18n="copyLink"></button>
-          <a id="tweetBtn" class="button ghost" target="_blank" rel="noopener" data-i18n="tweet"></a>
+          <button id="shareBtn" type="button" data-i18n="shareBtn" hidden></button>
+          <a id="tweetBtn" class="button" target="_blank" rel="noopener" data-i18n="tweet"></a>
         </div>
       </section>
     </div>
   </main>
 
-  <section class="card bookmarklet">
-    <h2>🔖 <span data-i18n="bookmarklet"></span></h2>
+  <section class="sheet bookmarklet" id="bmCard">
+    <h2 data-i18n="bookmarklet"></h2>
     <p class="hint" data-i18n="bookmarkletHint"></p>
     <a id="bookmarklet" class="button" href="#" data-i18n="bookmarkletBtn"></a>
+    <details class="token">
+      <summary data-i18n="tokenSummary"></summary>
+      <p><span data-i18n="tokenHelp"></span> <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener" data-i18n="tokenLink"></a></p>
+      <input id="token" type="password" placeholder="github_pat_…" autocomplete="off" aria-label="GitHub token">
+    </details>
   </section>
 
   <footer>
-    <p><span data-i18n="footer"></span> · <a href="https://github.com/rbx19x-meww/mapache" data-i18n="source"></a></p>
+    <img src="assets/logo.svg" alt="" width="28" height="28">
+    <p><span data-i18n="footer"></span> <a href="https://github.com/rbx19x-meww/mapache" data-i18n="source"></a></p>
     <p id="rate" class="hint"></p>
   </footer>
 
   <dialog id="viewer" aria-labelledby="vTitle">
     <div class="v-head">
-      <button id="vBack" class="ghost small" type="button" hidden>← <span data-i18n="back"></span></button>
-      <span id="vStep" class="pill" hidden></span>
+      <button id="vBack" class="link" type="button" hidden>← <span data-i18n="back"></span></button>
+      <span id="vStep" class="step" hidden></span>
       <h3 id="vTitle"></h3>
-      <button id="vClose" class="ghost small" type="button" aria-label="Cerrar">✕</button>
+      <button id="vCopy" class="link" type="button" data-i18n="copyFileLink"></button>
+      <button id="vClose" class="icon" type="button" aria-label="Cerrar">×</button>
     </div>
-    <div id="vBody" class="v-body"></div>
+    <div id="vBody" class="v-body" tabindex="-1" autofocus></div>
     <div class="v-foot">
       <a id="vGithub" target="_blank" rel="noopener" data-i18n="viewOnGithub"></a>
       <span class="spacer"></span>
-      <button id="vPrev" class="ghost" type="button" data-i18n="prev"></button>
-      <button id="vNext" type="button" data-i18n="next"></button>
+      <button id="vPrev" type="button" data-i18n="prev"></button>
+      <button id="vNext" type="button" class="primary" data-i18n="next"></button>
     </div>
   </dialog>
 
