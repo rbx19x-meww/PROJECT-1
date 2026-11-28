@@ -283,12 +283,33 @@
     };
     if (d.root.children.get("requirements.txt")) jobs.push(readReqs("requirements.txt", 0));
     if (d.root.children.get("pyproject.toml")) jobs.push(fetchRaw("pyproject.toml").then((txt) => d.deps.push(...C.depsFromPython(txt))));
+    for (const f of ["pom.xml", "build.gradle", "build.gradle.kts", "app/build.gradle", "app/build.gradle.kts"]) {
+      if (C.findNode(d.root, f)) jobs.push(fetchRaw(f).then((txt) => d.deps.push(...C.depsFromJvm(txt))));
+    }
+    if (d.root.children.get("go.mod")) jobs.push(fetchRaw("go.mod").then((txt) => d.deps.push(...C.depsFromGoMod(txt))));
+    // Rust: el Cargo.toml de la raíz y los de los crates del workspace (crates/x/Cargo.toml…)
+    const cargos = d.paths.filter((p) => /^([^/]+\/){0,2}Cargo\.toml$/.test(p) && !/(^|\/)(tests?|examples?|benches|fuzz)\//.test(p)).slice(0, 10);
+    for (const f of cargos) jobs.push(fetchRaw(f).then((txt) => d.deps.push(...C.depsFromCargo(txt))));
     await Promise.allSettled(jobs);
     if (seq !== loadSeq) return;
     renderSummary();
     renderStack();
     renderScripts();
     renderRun();
+  }
+
+  /** Lo que el grafo necesita saber del repo: el nombre del módulo de Go y qué rutas son carpetas. */
+  async function graphCtx(d) {
+    let goModule = null;
+    if (d.root.children.get("go.mod")) {
+      try { goModule = ((await fetchRaw("go.mod")).match(/^module\s+(\S+)/m) || [])[1] || null; } catch { /* sin go.mod legible */ }
+    }
+    return {
+      goModule,
+      files: d.paths,
+      isDir: (p) => { const n = C.findNode(d.root, p); return !!n && n.dir; },
+      listDir: (p) => { const n = C.findNode(d.root, p); return n && n.dir ? [...n.children.keys()] : []; },
+    };
   }
 
   /** Lee el código y averigua quién importa a quién. */
@@ -315,7 +336,9 @@
     if (seq !== loadSeq) return;
     if (!texts.size) { put(box, el("p", { class: "note" }, t("keysFailed"))); d.keys = null; return; }
     const exists = (p) => { const n = C.findNode(d.root, p); return !!n && !n.dir; };
-    d.graph = C.importGraph(texts, exists);
+    d.graphCtx = await graphCtx(d);
+    if (seq !== loadSeq) return;
+    d.graph = C.importGraph(texts, exists, d.graphCtx);
     d.keys = C.keyFiles(d.graph, 8);
     renderKeys();
     renderTour();
@@ -406,11 +429,17 @@
     // Añadimos los archivos clave que la ruta aún no incluye, justo antes de las carpetas de docs/ejemplos.
     if (d.keys && d.keys.length) {
       const inTour = new Set(steps.map((s) => s.path));
-      const extra = d.keys.filter((k) => !inTour.has(k.path)).slice(0, 2).map((k) => ({
-        path: k.path, key: true,
-        why: [`Es uno de los archivos más usados del proyecto: lo importan ${k.count} archivos. Mucho de lo demás se apoya en él.`,
-          `One of the most used files in the project: ${k.count} files import it. A lot of the rest leans on it.`][L()],
-      }));
+      const extra = d.keys.filter((k) => !inTour.has(k.path)).slice(0, 2).map((k) => {
+        const isDir = !!(C.findNode(d.root, k.path) || {}).dir;
+        return {
+          path: k.path, key: true, dir: isDir,
+          why: isDir
+            ? [`Es uno de los paquetes más usados del proyecto: lo importan ${k.count} archivos. Mucho de lo demás se apoya en él.`,
+              `One of the most used packages in the project: ${k.count} files import it. A lot of the rest leans on it.`][L()]
+            : [`Es uno de los archivos más usados del proyecto: lo importan ${k.count} archivos. Mucho de lo demás se apoya en él.`,
+              `One of the most used files in the project: ${k.count} files import it. A lot of the rest leans on it.`][L()],
+        };
+      });
       const late = steps.findIndex((s) => s.dir || /(^|\/)contributing/i.test(s.path));
       steps.splice(late < 0 ? steps.length : late, 0, ...extra);
     }
@@ -429,16 +458,25 @@
         el("small", {}, s.why)))));
   }
 
+  /** En Go lo que se importa son paquetes (carpetas): se muestran con "/" y la raíz como "./". */
+  const keyLabel = (p, n) => (p === "." ? "./" : n && n.dir ? `${p}/` : p);
+
   function renderKeys() {
     const d = S.data;
     if (!d.keys) return; // todavía cargando (buildGraph pinta el progreso)
     const box = $("#keys");
     if (!d.keys.length) { put(box, el("p", { class: "note" }, t("keysNone"))); return; }
     const max = d.keys[0].count;
-    put(box, el("ul", { class: "keys" }, d.keys.map((k) => {
+    // Si todas comparten un prefijo largo (src/main/java/org/…), lo atenuamos para que se lea lo que cambia.
+    const dirs = d.keys.map((k) => k.path.split("/").slice(0, -1));
+    let common = dirs[0] || [];
+    for (const parts of dirs) { let i = 0; while (i < common.length && common[i] === parts[i]) i++; common = common.slice(0, i); }
+    const prefix = common.length >= 3 ? common.join("/") + "/" : "";
+    put(box, prefix ? el("p", { class: "keys-in" }, t("keysIn"), " ", el("code", {}, prefix)) : null, el("ul", { class: "keys" }, d.keys.map((k) => {
       const n = C.findNode(d.root, k.path);
-      return el("li", {}, el("button", { type: "button", onclick: () => openFile(k.path) },
-        el("span", {}, el("code", {}, k.path), el("small", {}, `${t("importedBy", { n: k.count })}${n ? ` · ${C.describe(n, L())}` : ""}`)),
+      const label = keyLabel(k.path, n);
+      return el("li", {}, el("button", { type: "button", onclick: () => openFile(k.path), title: k.path },
+        el("span", {}, el("code", {}, prefix && label.startsWith(prefix) ? label.slice(prefix.length) : label), el("small", {}, `${t("importedBy", { n: k.count })}${n ? ` · ${C.describe(n, L())}` : ""}`)),
         el("span", { class: "bar", "aria-hidden": "true" }, el("i", { style: `width:${Math.max(6, (k.count / max) * 100)}%` }))));
     })));
   }
@@ -729,7 +767,11 @@
   }
 
   function folderView(node) {
+    // En Go, una carpeta es un paquete y otros archivos la importan
+    const set = S.data.graph && S.data.graph.inbound.get(node.path || ".");
+    const facts = set && set.size ? el("dl", { class: "facts", "data-path": node.path || "." }, el("dt", {}, t("usedBy")), el("dd", { class: "used-by" }, usedByTags(set))) : null;
     return el("div", {},
+      facts,
       el("h4", { class: "hint" }, t("folderContents")),
       el("ul", { class: "folder-list" }, C.sortedChildren(node).slice(0, 100).map((c) =>
         el("li", {}, el("button", { type: "button", onclick: () => showInViewer({ path: c.path }, { push: true }) }, rowLabel(c))))));
@@ -793,7 +835,7 @@
       const seen = new Set();
       const tags = [];
       for (const spec of raw) {
-        const local = C.resolveImport(path, spec, exists);
+        const local = C.resolveImport(path, spec, exists, S.data.graphCtx || {});
         const label = local ? spec : C.normalizeImport(spec, x);
         if (seen.has(label)) continue;
         seen.add(label);

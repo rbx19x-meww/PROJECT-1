@@ -194,6 +194,8 @@ body.has-repo .specimen, body.has-repo .about, body.has-repo .lede, body.has-rep
 .keys button { all: unset; box-sizing: border-box; cursor: pointer; width: 100%; display: grid; grid-template-columns: 1fr minmax(80px, 34%); gap: 4px 16px; align-items: center; padding: 11px 6px; }
 .keys button:hover { background: var(--paper); }
 .keys code { font-weight: 600; word-break: break-all; }
+.keys-in { margin: -6px 0 12px; font-size: .88rem; color: var(--muted); }
+.keys-in code { color: var(--ink-2); word-break: break-all; }
 .keys small { color: var(--muted); display: block; font-size: .85rem; }
 .keys .bar { height: 8px; background: var(--paper-2); border-radius: 4px; overflow: hidden; }
 .keys .bar i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
@@ -264,9 +266,9 @@ body.has-repo .specimen, body.has-repo .about, body.has-repo .lede, body.has-rep
 .tree summary:hover, .tree .row:hover { background: var(--paper); }
 .tree .row { all: unset; cursor: pointer; display: block; padding: 3px 4px; border-radius: 4px; }
 .tree .row:focus-visible { outline: 2px solid var(--accent); }
-.tree .name { font-family: var(--mono); font-size: .88rem; }
+.tree .name, .folder-list .name { font-family: var(--mono); font-size: .88rem; }
 .tree .dir .name { font-weight: 600; }
-.tree .desc-note { color: var(--muted); margin-left: 10px; font-size: .88rem; }
+.tree .desc-note, .folder-list .desc-note { color: var(--muted); margin-left: 10px; font-size: .88rem; }
 .tree .more { color: var(--muted); font-style: italic; padding: 4px; }
 .tree mark { background: var(--accent-soft); color: inherit; border-radius: 2px; }
 

@@ -20,7 +20,7 @@ Abrir un repo con cientos de archivos por primera vez agobia. ¿Cuál es el arch
 Mapache lee el árbol de archivos y el código de un repo público y te dice:
 
 - **Qué leer primero y en qué orden.** El README, el archivo de configuración, el punto de arranque, el archivo principal… Lo puedes recorrer como una visita guiada.
-- **Cuáles son los archivos clave.** Lee el código y cuenta quién importa a quién. Los archivos de los que más depende el resto suelen ser el corazón del proyecto (en Flask, por ejemplo, salen `globals.py` y `helpers.py`).
+- **Cuáles son los archivos clave.** Lee el código y cuenta quién importa a quién. Los archivos de los que más depende el resto suelen ser el corazón del proyecto: en Flask salen `globals.py` y `helpers.py`; en Spring PetClinic, `Owner`, `Pet` y `Vet`; en fzf, los paquetes `util` y `tui`.
 - **Cómo ponerlo en marcha** en tu ordenador, con los comandos listos para copiar.
 - **Qué es cada cosa:** carpetas, archivos, librerías que usa y los scripts de `package.json`, explicados en una frase.
 - Y algunos extras: un mapa de carpetas, el nivel de dificultad para alguien que empieza, si tiene tests, licencia o guía para colaborar, y cuántos *good first issues* hay abiertos.
@@ -38,7 +38,7 @@ Mapache no le pregunta nada a un modelo de lenguaje. Todo lo que enseña sale de
 Lo que **no** hace, de momento:
 
 - No funciona con repos privados.
-- El grafo de imports solo entiende JavaScript, TypeScript y Python.
+- El grafo de imports entiende JavaScript, TypeScript, Python, Go, Rust, Java y Kotlin (en Go cuenta paquetes, no archivos). C#, C++ o PHP todavía no.
 - En repos gigantes lee como mucho 250 archivos para buscar los clave.
 
 ## Formas de abrir un repo
@@ -83,8 +83,7 @@ La forma más fácil de ayudar es enseñarle algo que no sepa: una carpeta típi
 
 Cosas que estaría bien tener:
 
-- Grafo de imports para Go, Rust y Java.
-- Explicar `Cargo.toml`, `go.mod` o `pom.xml` igual que `package.json`.
+- Grafo de imports para C#, PHP y C/C++.
 - Soporte para GitLab.
 - Más idiomas.
 
@@ -95,7 +94,7 @@ Si te resulta útil, una estrella en el repo ayuda a que lo encuentre más gente
 <h2 id="english">English</h2>
 
 **Mapache** (Spanish for *raccoon*, and it sounds like *map*) tells you where to start reading any public GitHub repo.
-Paste a link and you get a reading order you can follow as a guided tour, the **key files** (found by reading the code and counting who imports whom),
+Paste a link and you get a reading order you can follow as a guided tour, the **key files** (found by reading the code and counting who imports whom, in JavaScript, TypeScript, Python, Go, Rust, Java and Kotlin),
 how to get it running locally, and a plain-language explanation of every folder, file, library and npm script.
 Open any file to see its functions, what it imports and **which files use it**.
 

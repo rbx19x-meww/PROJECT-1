@@ -307,3 +307,59 @@ test("Rust: encuentra main.rs dentro de crates/", () => {
   const root = C.buildTree(tree(["README.md", "Cargo.toml", "crates/core/main.rs", "crates/core/app.rs", "fuzz/x.rs"]), "ripgrep");
   assert.ok(C.startSteps(root, "ripgrep", EN).some((s) => s.path === "crates/core/main.rs"));
 });
+
+test("Go: los paquetes del propio módulo son las piezas clave", () => {
+  const files = ["go.mod", "main.go", "src/core.go", "src/util/util.go", "src/tui/tui.go", "src/tui/light.go"];
+  const root = C.buildTree(tree(files), "fzf");
+  const ctx = { goModule: "github.com/junegunn/fzf", isDir: (p) => { const n = C.findNode(root, p); return !!n && n.dir; } };
+  const texts = new Map([
+    ["main.go", 'package main\nimport (\n  "fmt"\n  fzf "github.com/junegunn/fzf/src"\n)\n'],
+    ["src/core.go", 'package fzf\nimport (\n  "github.com/junegunn/fzf/src/util"\n  "github.com/junegunn/fzf/src/tui"\n)\n'],
+    ["src/tui/tui.go", 'package tui\nimport "github.com/junegunn/fzf/src/util"\n'],
+    ["src/tui/light.go", 'package tui\nimport "github.com/junegunn/fzf/src/tui"\n'],
+  ]);
+  const g = C.importGraph(texts, (p) => files.includes(p), ctx);
+  assert.deepEqual(C.keyFiles(g), [{ path: "src/util", count: 2 }]);
+  assert.equal(g.inbound.get("src/tui").size, 1, "un archivo no importa su propio paquete");
+  assert.deepEqual(C.depsFromGoMod("module x\n\ngo 1.22\n\nrequire (\n\tgithub.com/gdamore/tcell/v2 v2.7.0\n\tgithub.com/rivo/uniseg v0.4.7 // indirect\n)\nrequire github.com/spf13/cobra v1.8.0\n"),
+    ["github.com/gdamore/tcell", "github.com/rivo/uniseg", "github.com/spf13/cobra"]);
+});
+
+test("Rust: use crate::, super:: y llaves", () => {
+  assert.deepEqual(C.rustUses("use crate::{flags::{self, parse::Parsed}, haystack};\npub(crate) use super::low as l;\n// use crate::no;\nuse std::io::{self, Write};"),
+    ["crate::flags", "crate::flags::parse::Parsed", "crate::haystack", "super::low", "std::io", "std::io::Write"]);
+  const files = new Set(["crates/core/main.rs", "crates/core/flags/mod.rs", "crates/core/flags/parse.rs", "crates/core/haystack.rs", "crates/core/flags/low.rs"]);
+  const ex = (p) => files.has(p);
+  assert.equal(C.resolveImport("crates/core/flags/parse.rs", "crate::haystack::Haystack", ex), "crates/core/haystack.rs");
+  assert.equal(C.resolveImport("crates/core/flags/parse.rs", "crate::flags::parse::Parsed", ex), "crates/core/flags/parse.rs");
+  assert.equal(C.resolveImport("crates/core/flags/parse.rs", "super::low", ex), "crates/core/flags/low.rs");
+  assert.equal(C.resolveImport("crates/core/flags/mod.rs", "self::low::X", ex), "crates/core/flags/low.rs");
+  assert.equal(C.resolveImport("crates/core/main.rs", "std::io", ex), null);
+  assert.deepEqual(C.depsFromCargo('[package]\nname = "x"\n\n[dependencies]\nserde = { version = "1" }\nanyhow = "1"\n\n[dev-dependencies]\ntempfile = "3"\n\n[dependencies.clap]\nversion = "4"\n'),
+    ["serde", "anyhow", "tempfile", "clap"]);
+});
+
+test("README principal antes que README-VIM.md, y el nombre del repo solo cuenta en código", () => {
+  const root = C.buildTree(tree(["README-VIM.md", "README.md", "go.mod", "main.go", "plugin/fzf.vim", "man/man1/fzf.1"]), "fzf");
+  const steps = C.startSteps(root, "fzf", ES).map((s) => s.path);
+  assert.equal(steps[0], "README.md");
+  assert.ok(!steps.includes("plugin/fzf.vim") && !steps.includes("man/man1/fzf.1"));
+});
+
+test("Java: imports y clases del mismo paquete (que no necesitan import)", () => {
+  const P = "src/main/java/org/acme/";
+  const files = [P + "App.java", P + "owner/Owner.java", P + "owner/OwnerController.java", P + "model/BaseEntity.java", "pom.xml"];
+  const root = C.buildTree(tree(files), "acme");
+  const ctx = { files, listDir: (d) => { const n = C.findNode(root, d); return n ? [...n.children.keys()] : []; } };
+  const texts = new Map([
+    [P + "owner/Owner.java", "package org.acme.owner;\nimport org.acme.model.BaseEntity;\npublic class Owner extends BaseEntity {}"],
+    [P + "owner/OwnerController.java", "package org.acme.owner;\nimport java.util.List;\n// Owner en un comentario no cuenta… pero aquí sí:\nclass OwnerController { Owner find() { return null; } }"],
+    [P + "App.java", "package org.acme;\nimport static org.acme.model.BaseEntity.ID;\nclass App {}"],
+  ]);
+  const g = C.importGraph(texts, (p) => files.includes(p), ctx);
+  assert.deepEqual([...g.inbound.get(P + "model/BaseEntity.java")].sort(), [P + "App.java", P + "owner/Owner.java"]);
+  assert.deepEqual([...g.inbound.get(P + "owner/Owner.java")], [P + "owner/OwnerController.java"]);
+  assert.deepEqual(C.depsFromJvm("<dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency><dependency><artifactId>h2</artifactId></dependency>"), ["spring-boot", "h2"]);
+  assert.deepEqual(C.depsFromJvm("dependencies {\n  implementation 'com.squareup.retrofit2:retrofit:2.9.0'\n  testImplementation(\"junit:junit:4.13.2\")\n}"), ["retrofit", "junit"]);
+  assert.ok(C.startSteps(root, "acme", ES).some((s) => s.path === P + "App.java"));
+});
