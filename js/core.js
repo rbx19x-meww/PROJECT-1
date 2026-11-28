@@ -22,6 +22,9 @@
     return out;
   }
 
+  /** Busca en un diccionario sin caer en propiedades heredadas ("constructor", "toString"…). */
+  const own = (obj, key) => (Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined);
+
   const extOf = (name) => {
     const n = name.toLowerCase();
     if (n.endsWith(".d.ts")) return "ts";
@@ -96,20 +99,22 @@
   // ---------- Explicaciones ----------
 
   function extInfo(name) {
-    return K.EXTENSIONS[extOf(name)] || null;
+    return own(K.EXTENSIONS, extOf(name)) || null;
   }
 
   function describe(node, L) {
     const lower = node.name.toLowerCase();
     if (node.dir) {
-      const f = K.FOLDERS[node.name] || K.FOLDERS[lower];
+      const f = own(K.FOLDERS, node.name) || own(K.FOLDERS, lower);
       if (f) return f[L];
       if (/tests?$|^tests?[-_]/.test(lower)) return ["Pruebas automáticas.", "Automated tests."][L];
       const top = Object.entries(node.exts).sort((a, b) => b[1] - a[1])[0];
-      if (top && K.EXTENSIONS[top[0]]) return [`Sobre todo archivos de ${K.EXTENSIONS[top[0]][0]}.`, `Mostly ${K.EXTENSIONS[top[0]][1]} files.`][L];
+      const topInfo = top && own(K.EXTENSIONS, top[0]);
+      if (topInfo) return [`Sobre todo archivos de ${topInfo[0]}.`, `Mostly ${topInfo[1]} files.`][L];
       return "";
     }
-    if (K.FILES[lower]) return K.FILES[lower][L];
+    const fileInfo = own(K.FILES, lower);
+    if (fileInfo) return fileInfo[L];
     if (/\.(test|spec)\.\w+$/.test(lower) || /^test_.*\.py$/.test(lower) || /_test\.(go|py)$/.test(lower)) return ["Prueba automática.", "Automated test."][L];
     if (/\.d\.ts$/.test(lower)) return ["Definiciones de tipos.", "Type definitions."][L];
     if (/\.stories\.\w+$/.test(lower)) return ["Ejemplos visuales del componente (Storybook).", "Visual component examples (Storybook)."][L];
@@ -121,8 +126,22 @@
   }
 
   function detectProjectType(paths, L) {
-    for (const [re, label] of K.PROJECT_TYPES) if (paths.some((p) => re.test(p))) return label[L];
+    // Primero miramos la raíz: un vite.config escondido en una subcarpeta no convierte el repo en "una web con Vite".
+    const top = paths.filter((p) => !p.includes("/"));
+    for (const list of [top, paths]) {
+      for (const [re, label] of K.PROJECT_TYPES) if (list.some((p) => re.test(p))) return label[L];
+    }
     return null;
+  }
+
+  const JS_LANGS = ["JavaScript", "TypeScript", "React (JSX)", "React (TSX)", "Vue", "Svelte", "Astro"];
+
+  /** ¿El código es sobre todo Python o sobre todo JavaScript? Sirve cuando un repo tiene package.json y requirements.txt a la vez. */
+  function dominantEcosystem(root) {
+    const langs = languagesFromTree(root);
+    const js = JS_LANGS.reduce((s, l) => s + (langs[l] || 0), 0);
+    const py = langs.Python || 0;
+    return py > js ? "py" : js > 0 ? "js" : null;
   }
 
   /** Lista ordenada de "por dónde empezar". */
@@ -136,7 +155,10 @@
     const readme = top.find((c) => !c.dir && /^readme/i.test(c.name));
     if (readme) add(readme.path, ["Empieza aquí: explica qué es el proyecto y cómo usarlo.", "Start here: it explains what the project is and how to use it."][L]);
 
-    for (const [re, why] of K.MANIFESTS) {
+    const manifests = dominantEcosystem(root) === "py"
+      ? [...K.MANIFESTS.filter(([re]) => !re.test("package.json")), ...K.MANIFESTS.filter(([re]) => re.test("package.json"))]
+      : K.MANIFESTS;
+    for (const [re, why] of manifests) {
       const f = top.find((c) => !c.dir && re.test(c.name));
       if (f) { add(f.path, why[L]); break; }
     }
@@ -178,9 +200,9 @@
   function depsFromPackageJson(text) {
     try {
       const pkg = JSON.parse(text);
-      return { pkg, deps: Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies }) };
+      return { pkg, deps: Object.keys({ ...pkg.dependencies, ...pkg.peerDependencies }), devDeps: Object.keys({ ...pkg.devDependencies }) };
     } catch {
-      return { pkg: null, deps: [] };
+      return { pkg: null, deps: [], devDeps: [] };
     }
   }
 
@@ -198,11 +220,16 @@
   }
 
   /** Devuelve [{name, emoji, desc}] con las tecnologías reconocidas. */
-  function detectStack(deps, paths, L) {
+  function detectStack(deps, paths, L, devDeps = []) {
     const out = [];
     const seen = new Set();
-    for (const d of deps) {
-      const k = K.STACK[d] || K.STACK[d.toLowerCase()];
+    // De las dependencias de desarrollo solo contamos herramientas (tests, linters, empaquetadores…):
+    // que una librería use Express en sus pruebas no significa que esté hecha con Express.
+    // Primero los frameworks (lo que más dice del proyecto), luego el resto en su orden.
+    const all = [...deps, ...devDeps.filter((x) => K.DEV_TOOLS.has(x))];
+    const ranked = [...all.filter((x) => K.FRAMEWORKS.has(x.toLowerCase())), ...all.filter((x) => !K.FRAMEWORKS.has(x.toLowerCase()))];
+    for (const d of ranked) {
+      const k = own(K.STACK, d) || own(K.STACK, d.toLowerCase());
       if (k && !seen.has(k[1])) {
         seen.add(k[1]);
         out.push({ name: prettyName(d), emoji: k[0], desc: k[L + 1] });
@@ -225,17 +252,18 @@
     "@reduxjs/toolkit": "Redux Toolkit", "@tanstack/react-query": "React Query", "react-native": "React Native", electron: "Electron",
     "@mui/material": "Material UI", "chart.js": "Chart.js", "@supabase/supabase-js": "Supabase", "@anthropic-ai/sdk": "Claude SDK",
     "scikit-learn": "scikit-learn", sqlalchemy: "SQLAlchemy", pydantic: "Pydantic", jinja2: "Jinja", werkzeug: "Werkzeug",
+    wagtail: "Wagtail", streamlit: "Streamlit", pygame: "Pygame", tensorflow: "TensorFlow", "discord.py": "discord.py", celery: "Celery",
   };
   function prettyName(d) {
-    return PRETTY[d] || d.charAt(0).toUpperCase() + d.slice(1);
+    return own(PRETTY, d) || d;
   }
 
   /** Explica un script de package.json en una frase. */
   function explainScript(name, cmd, L) {
-    if (K.SCRIPT_NAMES[name]) return K.SCRIPT_NAMES[name][L];
+    if (own(K.SCRIPT_NAMES, name)) return K.SCRIPT_NAMES[name][L];
     const base = name.split(/[:-]/)[0];
     for (const [re, why] of K.SCRIPT_CMDS) if (re.test(cmd)) return why[L];
-    if (K.SCRIPT_NAMES[base]) return K.SCRIPT_NAMES[base][L];
+    if (own(K.SCRIPT_NAMES, base)) return K.SCRIPT_NAMES[base][L];
     if (/^pre|^post/.test(name)) return [`Se ejecuta solo antes/después de "${name.replace(/^(pre|post)/, "")}".`, `Runs automatically before/after "${name.replace(/^(pre|post)/, "")}".`][L];
     return ["Un comando personalizado del proyecto.", "A custom project command."][L];
   }
@@ -376,9 +404,9 @@
   /** ¿Qué es esta importación? */
   function explainImport(spec, L) {
     if (/^[./]/.test(spec)) return ["Otro archivo de este mismo proyecto.", "Another file from this same project."][L];
-    const k = K.STACK[spec] || K.STACK[spec.toLowerCase()];
+    const k = own(K.STACK, spec) || own(K.STACK, spec.toLowerCase());
     if (k) return k[L + 1];
-    const b = K.BUILTINS[spec];
+    const b = own(K.BUILTINS, spec);
     if (b) return ["Viene de serie: ", "Built in: "][L] + b[L].charAt(0).toLowerCase() + b[L].slice(1);
     return null;
   }
@@ -414,12 +442,17 @@
   /** Primer párrafo de verdad del README (sin títulos, insignias ni imágenes). */
   function readmeSummary(md, max = 320) {
     if (!md) return "";
-    const text = md.replace(/```[\s\S]*?```/g, "\n\n").replace(/<!--[\s\S]*?-->/g, "");
+    const text = md.replace(/\r/g, "").replace(/```[\s\S]*?```/g, "\n\n").replace(/<!--[\s\S]*?-->/g, "");
     for (const block of text.split(/\n\s*\n/)) {
-      const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
-      if (!lines.length) continue;
-      if (lines.every((l) => /^(#|!\[|\[!\[|<|\||-{3,}|={3,}|\[.*\]:\s)/.test(l))) continue;
-      const para = stripMd(lines.filter((l) => !/^(#|\||[-*+]\s|\d+\.\s)/.test(l)).join(" ")).replace(/^>\s*/, "");
+      let lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+      // Un bloque que empieza por una etiqueta HTML es HTML entero (logos, patrocinadores…): fuera.
+      if (!lines.length || lines[0].startsWith("<")) continue;
+      // Citas y avisos de GitHub ("> [!NOTE]")
+      lines = lines.map((l) => l.replace(/^(>\s?)+/, "").replace(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "")).filter(Boolean);
+      // Títulos subrayados ("Título" + "-----")
+      lines = lines.filter((l, i) => !/^(-{3,}|={3,})$/.test(l) && !(lines[i + 1] && /^(-{3,}|={3,})$/.test(lines[i + 1])));
+      if (!lines.length || lines.every((l) => /^(#|!\[|\[!\[|<|\||\[.*\]:\s)/.test(l))) continue;
+      const para = stripMd(lines.filter((l) => !/^(#|\||[-*+]\s|\d+\.\s)/.test(l)).join(" "));
       if (para.length < 40 || !/[a-záéíóúñ]{3}/i.test(para)) continue;
       if (para.length <= max) return para;
       const cut = para.slice(0, max);
@@ -457,7 +490,9 @@
     const steps = [{ cmd: `git clone https://github.com/${repo.full_name}.git\ncd ${repo.name}`, why: T("Descarga el código y entra en la carpeta.", "Download the code and go into the folder.") }];
     const scripts = (pkg && pkg.scripts) || {};
 
-    if (has("package.json")) {
+    const isPy = has("pyproject.toml") || has("requirements.txt") || has("setup.py");
+    const compose = ["docker-compose.yml", "docker-compose.yaml", "compose.yaml", "compose.yml"].some(has);
+    if (has("package.json") && !(isPy && dominantEcosystem(root) === "py")) {
       const pm = has("pnpm-lock.yaml") ? "pnpm" : has("yarn.lock") ? "yarn" : has("bun.lockb") || has("bun.lock") ? "bun" : "npm";
       steps.push({ cmd: pm === "yarn" ? "yarn" : `${pm} install`, why: T(`Instala las dependencias (usa ${pm}${pm === "npm" ? "" : `, por el archivo de bloqueo que hay en el repo`}).`, `Install the dependencies (it uses ${pm}${pm === "npm" ? "" : `, judging by the lockfile in the repo`}).`) });
       const run = (s) => (pm !== "bun" && (s === "start" || s === "test") ? `${pm} ${s}` : pm === "yarn" ? `yarn ${s}` : `${pm} run ${s}`);
@@ -465,7 +500,7 @@
       else if (scripts.start) steps.push({ cmd: run("start"), why: T("Arranca el proyecto.", "Start the project.") });
       else if (scripts.build) steps.push({ cmd: run("build"), why: T("Compila el proyecto.", "Build the project.") });
       if (scripts.test) steps.push({ cmd: run("test"), why: T("Ejecuta las pruebas para comprobar que todo va bien.", "Run the tests to check everything works.") });
-    } else if (has("pyproject.toml") || has("requirements.txt") || has("setup.py")) {
+    } else if (isPy) {
       const pre = has("uv.lock") ? "uv run " : has("poetry.lock") ? "poetry run " : "";
       if (has("uv.lock")) steps.push({ cmd: "uv sync", why: T("Crea el entorno e instala las dependencias con uv.", "Create the environment and install dependencies with uv.") });
       else if (has("poetry.lock")) steps.push({ cmd: "poetry install", why: T("Instala las dependencias con Poetry.", "Install the dependencies with Poetry.") });
@@ -486,12 +521,15 @@
       const sub = cmd && cmd.dir ? [...cmd.children.values()].find((c) => c.dir) : null;
       steps.push({ cmd: sub ? `go run ./cmd/${sub.name}` : "go run .", why: T("Compila y ejecuta el programa Go.", "Build and run the Go program.") });
       steps.push({ cmd: "go test ./...", why: T("Ejecuta las pruebas.", "Run the tests.") });
-    } else if (has("docker-compose.yml") || has("docker-compose.yaml") || has("compose.yaml") || has("compose.yml")) {
+    } else if (compose) {
       steps.push({ cmd: "docker compose up", why: T("Arranca todos los servicios con Docker.", "Start every service with Docker.") });
     } else if (has("Makefile")) {
       steps.push({ cmd: "make", why: T("Compila usando el Makefile.", "Build using the Makefile.") });
     } else if (has("index.html")) {
       steps.push({ cmd: "python3 -m http.server 8000", why: T("Es una web estática: sírvela y abre http://localhost:8000.", "It's a static site: serve it and open http://localhost:8000.") });
+    }
+    if (compose && !steps.some((s) => s.cmd.startsWith("docker"))) {
+      steps.push({ cmd: "docker compose up", why: T("Alternativa: si tienes Docker, esto lo arranca todo de una vez.", "Alternatively, if you have Docker, this starts everything at once.") });
     }
     return steps;
   }
@@ -626,7 +664,7 @@
     parseRepo, extOf, buildTree, sortedChildren, walk, allFiles, findNode, extInfo, describe, detectProjectType,
     startSteps, depsFromPackageJson, depsFromPython, detectStack, prettyName, explainScript, readingMinutes,
     formatDuration, maxDepth, difficulty, health, analyzeCode, explainImport, squarify,
-    normalizeImport, languagesFromTree, readmeSummary, readmeCommands, runSteps, graphCandidates, resolveImport, importGraph, keyFiles,
+    normalizeImport, dominantEcosystem, languagesFromTree, readmeSummary, readmeCommands, runSteps, graphCandidates, resolveImport, importGraph, keyFiles,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Core = api;

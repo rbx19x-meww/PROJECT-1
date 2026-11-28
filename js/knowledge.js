@@ -280,6 +280,7 @@
     [/^(src\/)?[^/]+\/__init__\.py$/, 2, ["Inicio del paquete Python: muestra qué ofrece el paquete.", "Python package entry: shows what the package offers."]],
     [/^(cmd\/[^/]+\/)?main\.go$/, 1, ["Función main de Go: aquí arranca el programa.", "Go main function: the program starts here."]],
     [/^src\/(main|lib)\.rs$/, 1, ["Punto de arranque del proyecto Rust.", "Rust project starting point."]],
+    [/^([^/]+\/){0,2}(src\/)?main\.rs$/, 2, ["Función main de Rust: aquí arranca el programa.", "Rust main function: the program starts here."]],
     [/^src\/main\/java\/.*\/(Main|App|Application)\.java$/, 1, ["Clase principal de Java: aquí arranca todo.", "Java main class: everything starts here."]],
     [/^lib\/main\.dart$/, 1, ["Punto de arranque de la app Flutter.", "Flutter app starting point."]],
     [/^(src\/)?(index|main|bot)\.(lua|rb|php)$/, 1, ["Parece el punto de arranque del programa.", "Looks like the program's starting point."]],
@@ -300,6 +301,7 @@
   ];
 
   const PROJECT_TYPES = [
+    [/^(pnpm-workspace\.yaml|lerna\.json|turbo\.json|nx\.json)$/, ["Monorepo JavaScript (varios paquetes en uno)", "JavaScript monorepo (several packages in one)"]],
     [/(^|\/)next\.config\./, ["Web con Next.js (React)", "Next.js (React) website"]],
     [/(^|\/)nuxt\.config\./, ["Web con Nuxt (Vue)", "Nuxt (Vue) website"]],
     [/(^|\/)astro\.config\./, ["Web con Astro", "Astro website"]],
@@ -431,6 +433,18 @@
     streamlit: ["🎈", "Streamlit: webs de datos en minutos.", "Streamlit: data apps in minutes."],
     pytest: ["🧪", "pytest: ejecuta las pruebas.", "pytest: runs the tests."],
     "discord.py": ["🤖", "Bots de Discord en Python.", "Discord bots in Python."],
+    "python-dotenv": ["🔐", "Lee secretos y ajustes del archivo .env.", "Reads secrets and settings from .env."],
+    wagtail: ["🐦", "Wagtail: gestor de contenidos hecho con Django.", "Wagtail: a content management system built on Django."],
+    gunicorn: ["🦄", "Servidor para poner en producción webs de Python.", "Server for running Python web apps in production."],
+    uvicorn: ["🦄", "Servidor para apps asíncronas de Python (FastAPI y similares).", "Server for async Python apps (FastAPI and co.)."],
+    psycopg2: ["🐘", "Conecta Python con PostgreSQL.", "Connects Python to PostgreSQL."],
+    "psycopg2-binary": ["🐘", "Conecta Python con PostgreSQL.", "Connects Python to PostgreSQL."],
+    psycopg: ["🐘", "Conecta Python con PostgreSQL.", "Connects Python to PostgreSQL."],
+    whitenoise: ["📦", "Sirve los archivos estáticos de una web de Python.", "Serves static files for Python web apps."],
+    pillow: ["🖼️", "Trabaja con imágenes desde Python.", "Works with images from Python."],
+    boto3: ["☁️", "Habla con los servicios de Amazon (AWS).", "Talks to Amazon (AWS) services."],
+    anthropic: ["🧠", "Usa los modelos de IA Claude.", "Uses Claude AI models."],
+    djangorestframework: ["🔌", "Crea APIs con Django.", "Builds APIs with Django."],
     pygame: ["🎮", "Pygame: videojuegos en Python.", "Pygame: video games in Python."],
     selenium: ["🕹️", "Controla un navegador automáticamente.", "Drives a browser automatically."],
     beautifulsoup4: ["🥣", "Lee datos de páginas web.", "Extracts data from web pages."],
@@ -439,6 +453,16 @@
     black: ["✨", "Black: formatea el código solo.", "Black: formats code automatically."],
     mypy: ["🔷", "mypy: comprueba los tipos.", "mypy: checks types."],
   };
+
+  // Dependencias de desarrollo que sí dicen algo de cómo se trabaja en el proyecto
+  const DEV_TOOLS = new Set(["typescript", "vite", "webpack", "rollup", "esbuild", "tailwindcss", "sass", "jest", "vitest", "mocha",
+    "@playwright/test", "cypress", "@testing-library/react", "supertest", "eslint", "prettier", "husky", "nodemon", "storybook",
+    "prisma", "@sveltejs/kit", "svelte", "next", "astro", "@angular/core", "electron"]);
+
+  // Las que más dicen de un proyecto: van primero en "Con qué está hecho"
+  const FRAMEWORKS = new Set(["react", "next", "vue", "nuxt", "svelte", "@sveltejs/kit", "@angular/core", "astro", "solid-js", "preact",
+    "express", "fastify", "koa", "hono", "@nestjs/core", "electron", "react-native", "expo", "three", "discord.js",
+    "django", "flask", "fastapi", "wagtail", "streamlit", "discord.py", "pygame", "torch", "tensorflow"]);
 
   // Señales de la estructura (sin leer dependencias)
   const PATH_STACK = [
@@ -527,7 +551,7 @@
     std: ["La librería estándar de Rust.", "Rust's standard library."],
   };
 
-  const api = { FOLDERS, FILES, EXTENSIONS, BINARY, IMAGES, ENTRY_POINTS, MANIFESTS, PROJECT_TYPES, STACK, PATH_STACK, SCRIPT_NAMES, SCRIPT_CMDS, BUILTINS };
+  const api = { FOLDERS, FILES, EXTENSIONS, BINARY, IMAGES, ENTRY_POINTS, MANIFESTS, PROJECT_TYPES, STACK, DEV_TOOLS, FRAMEWORKS, PATH_STACK, SCRIPT_NAMES, SCRIPT_CMDS, BUILTINS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Knowledge = api;
 })(typeof window !== "undefined" ? window : globalThis);

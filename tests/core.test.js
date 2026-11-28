@@ -81,8 +81,8 @@ test("detectProjectType", () => {
 });
 
 test("detectStack reconoce dependencias y estructura", () => {
-  const { deps } = C.depsFromPackageJson(JSON.stringify({ dependencies: { react: "1", next: "1" }, devDependencies: { jest: "1" } }));
-  const stack = C.detectStack(deps, ["Dockerfile", ".github/workflows/ci.yml"], ES).map((s) => s.name);
+  const { deps, devDeps } = C.depsFromPackageJson(JSON.stringify({ dependencies: { react: "1", next: "1" }, devDependencies: { jest: "1", express: "1" } }));
+  const stack = C.detectStack(deps, ["Dockerfile", ".github/workflows/ci.yml"], ES, devDeps).map((s) => s.name);
   assert.deepEqual(stack, ["React", "Next.js", "Jest", "Docker", "GitHub Actions"]);
   assert.deepEqual(C.depsFromPackageJson("no es json").deps, []);
 });
@@ -264,4 +264,46 @@ test("importGraph y keyFiles encuentran el corazón del proyecto", () => {
 test("graphCandidates prefiere el código principal y evita tests", () => {
   const root = C.buildTree(tree(["src/a.ts", "src/a.test.ts", "test/x.js", "examples/e.js", "scripts/build.js", "src/deep/b.ts"]), "x");
   assert.deepEqual(C.graphCandidates(root), ["src/a.ts", "src/deep/b.ts", "scripts/build.js"]);
+});
+
+test("nombres que coinciden con propiedades de Object no rompen nada", () => {
+  for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    assert.equal(C.describe({ name, dir: true, exts: {} }, ES), "");
+    assert.equal(C.describe({ name, dir: false }, EN), "");
+    assert.equal(C.explainImport(name, ES), null);
+    assert.match(C.explainScript(name, "echo", EN), /custom/);
+  }
+  assert.deepEqual(C.detectStack(["constructor", "toString"], [], ES), []);
+  assert.equal(C.extInfo("x.constructor"), null);
+});
+
+test("readmeSummary ignora HTML, avisos y títulos subrayados", () => {
+  const got = '<div align="center">\n\t<img src="logo.svg">\n\t<sup>\n\t\tSupported by the community.<br>Special thanks to:\n\t</sup>\n</div>\n\n> Human-friendly and powerful HTTP request library for Node.js\n';
+  assert.equal(C.readmeSummary(got), "Human-friendly and powerful HTTP request library for Node.js");
+  const note = "# Taxonomy\n\n> [!NOTE]\n> This project has been officially archived and will no longer receive updates.\n";
+  assert.equal(C.readmeSummary(note), "This project has been officially archived and will no longer receive updates.");
+  const setext = "ripgrep (rg)\n------------\nripgrep is a line-oriented search tool that recursively searches the current directory.\n";
+  assert.equal(C.readmeSummary(setext), "ripgrep is a line-oriented search tool that recursively searches the current directory.");
+});
+
+test("detectProjectType mira primero la raíz y reconoce monorepos", () => {
+  assert.equal(C.detectProjectType(["package.json", "pnpm-workspace.yaml", "packages/x/vite.config.ts"], ES), "Monorepo JavaScript (varios paquetes en uno)");
+  assert.equal(C.detectProjectType(["package.json", "demo/vite.config.ts"], EN), "JavaScript/Node project");
+});
+
+test("Django con package.json: manda Python", () => {
+  const root = C.buildTree(tree(["README.md", "package.json", "requirements.txt", "manage.py", "docker-compose.yml", "app/models.py", "app/views.py", "static/x.js"],
+    { "app/models.py": 9000, "app/views.py": 9000, "static/x.js": 500 }), "demo");
+  assert.equal(C.dominantEcosystem(root), "py");
+  const steps = C.runSteps(root, { full_name: "a/demo", name: "demo" }, { scripts: { build: "webpack" } }, ES).map((s) => s.cmd);
+  assert.ok(steps.includes("pip install -r requirements.txt"));
+  assert.ok(steps.includes("python manage.py runserver"));
+  assert.ok(!steps.includes("npm install"));
+  assert.equal(steps[steps.length - 1], "docker compose up");
+  assert.equal(C.startSteps(root, "demo", ES)[1].path, "requirements.txt");
+});
+
+test("Rust: encuentra main.rs dentro de crates/", () => {
+  const root = C.buildTree(tree(["README.md", "Cargo.toml", "crates/core/main.rs", "crates/core/app.rs", "fuzz/x.rs"]), "ripgrep");
+  assert.ok(C.startSteps(root, "ripgrep", EN).some((s) => s.path === "crates/core/main.rs"));
 });

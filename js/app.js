@@ -11,7 +11,7 @@
   const $ = (sel) => document.querySelector(sel);
 
   // Colores de mapa topográfico: bosque, naranja, lago, ocre, ciruela, musgo…
-  const PALETTE = ["#2f5d50", "#c2410c", "#35658f", "#9a6a12", "#6b4f8a", "#4d7c0f", "#9f1239", "#0f766e", "#7c5c3b", "#4b5563"];
+  const PALETTE = ["#2f5d50", "#c2410c", "#35658f", "#87600f", "#6b4f8a", "#4d7c0f", "#9f1239", "#0f766e", "#7c5c3b", "#4b5563"];
   const TREE_LIMIT = 80;
   const VIEW_LINES = 1500;
   const MAX_FILE_BYTES = 1.5 * 1024 * 1024;
@@ -30,6 +30,8 @@
   // ---------- Utilidades ----------
 
   function t(key, vars) {
+    // Singular: si n vale 1 y existe "clave_one", se usa esa ("1 archivo", no "1 archivos").
+    if (vars && Number(String(vars.n).replace(/\D/g, "")) === 1 && I18n.STRINGS[S.lang][`${key}_one`] != null) key = `${key}_one`;
     let s = I18n.STRINGS[S.lang][key];
     if (s == null) s = I18n.STRINGS.es[key] ?? key;
     if (vars && typeof s === "string") for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, v);
@@ -59,6 +61,7 @@
   }
 
   const fmt = (n) => Number(n).toLocaleString(S.lang);
+  const nFiles = (n) => t("nFiles", { n: fmt(n) });
   const kb = (b) => (b < 1024 ? `${b} B` : b < 1048576 ? `${fmt(Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1)} MB`);
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
@@ -90,9 +93,10 @@
   }
 
   const encPath = (p) => p.split("/").map(encodeURIComponent).join("/");
-  const ghBlob = (p) => `https://github.com/${S.data.repo.full_name}/blob/${encodeURIComponent(S.data.branch)}/${encPath(p)}`;
-  const ghTree = (p) => `https://github.com/${S.data.repo.full_name}/tree/${encodeURIComponent(S.data.branch)}/${encPath(p)}`;
-  const rawUrl = (p) => `https://raw.githubusercontent.com/${S.data.repo.full_name}/${encodeURIComponent(S.data.branch)}/${encPath(p)}`;
+  // Las ramas pueden llevar "/" (feature/x): se codifica cada trozo, no la barra.
+  const ghBlob = (p) => `https://github.com/${S.data.repo.full_name}/blob/${encPath(S.data.branch)}/${encPath(p)}`;
+  const ghTree = (p) => `https://github.com/${S.data.repo.full_name}/tree/${encPath(S.data.branch)}/${encPath(p)}`;
+  const rawUrl = (p) => `https://raw.githubusercontent.com/${S.data.repo.full_name}/${encPath(S.data.branch)}/${encPath(p)}`;
   const appUrl = () => location.origin + location.pathname;
   const branchParam = () => (S.data.branch !== S.data.repo.default_branch ? `&branch=${encodeURIComponent(S.data.branch)}` : "");
   const shareUrl = () => `${appUrl()}?repo=${S.data.repo.full_name}${branchParam()}`;
@@ -116,7 +120,7 @@
       throw new GhError("errNetwork");
     }
     const left = res.headers.get("x-ratelimit-remaining");
-    if (left != null) $("#rate").textContent = t("rateLeft", { n: left });
+    if (left != null) { S.rateLeft = left; renderRate(); }
     if (res.ok) return { json: await res.json(), headers: res.headers };
     if (res.status === 404) throw new GhError("errNotFound");
     if (res.status === 409) throw new GhError("errEmpty");
@@ -125,12 +129,19 @@
     throw new GhError("errGeneric", res.status);
   }
 
+  /** Contenido de un archivo. La caché va por URL completa para que nunca se mezclen archivos de repos distintos. */
+  function renderRate() {
+    $("#rate").textContent = S.rateLeft != null ? t("rateLeft", { n: S.rateLeft }) : "";
+  }
+
   async function fetchRaw(path) {
-    if (S.files.has(path)) return S.files.get(path);
-    const res = await fetch(rawUrl(path));
+    const url = rawUrl(path);
+    if (S.files.has(url)) return S.files.get(url);
+    const res = await fetch(url);
     if (!res.ok) throw new Error(String(res.status));
     const text = await res.text();
-    S.files.set(path, text);
+    if (S.files.size > 600) S.files.clear();
+    S.files.set(url, text);
     return text;
   }
 
@@ -139,8 +150,27 @@
     return m ? Number(m[1]) : null;
   }
 
+  const CACHE_PREFIX = "mapache-cache-v2:";
+  const CACHE_KEEP = 4;
+
+  /** Guarda un repo en localStorage sin pasarse: como mucho CACHE_KEEP repos, y si no cabe se borra la caché antigua. */
+  function cacheSave(key, str) {
+    if (str.length > 1.5e6) return;
+    let index = [];
+    try { index = JSON.parse(store.get("mapache-cache-index") || "[]"); } catch { /* nada */ }
+    index = [key, ...index.filter((k) => k !== key)];
+    for (const old of index.splice(CACHE_KEEP)) store.del(old);
+    if (!store.set(key, str)) {
+      // Lleno: borramos toda la caché (también la de versiones anteriores) y lo intentamos una vez más.
+      try { Object.keys(localStorage).filter((k) => k.startsWith("mapache-cache")).forEach((k) => store.del(k)); } catch { /* nada */ }
+      index = [key];
+      if (!store.set(key, str)) return;
+    }
+    store.set("mapache-cache-index", JSON.stringify(index));
+  }
+
   async function loadRepo(parsed) {
-    const key = `mapache-cache:${parsed.owner}/${parsed.name}${parsed.branch ? "@" + parsed.branch : ""}`.toLowerCase();
+    const key = `${CACHE_PREFIX}${parsed.owner}/${parsed.name}${parsed.branch ? "@" + parsed.branch : ""}`.toLowerCase();
     try {
       const c = JSON.parse(store.get(key) || "null");
       if (c && Date.now() - c.time < CACHE_MIN * 60e3) return c;
@@ -169,17 +199,17 @@
       tree: tree.json.tree.map((e) => (e.type === "blob" ? { path: e.path, type: "blob", size: e.size } : { path: e.path, type: e.type })),
       truncated: !!tree.json.truncated,
     };
-    const str = JSON.stringify(data);
-    if (str.length < 1.5e6) store.set(key, str);
+    cacheSave(key, JSON.stringify(data));
     return data;
   }
 
   // ---------- Flujo principal ----------
 
   let loadSeq = 0;
-  async function explain(input, { push = true, file = null } = {}) {
+  async function explain(input, { push = true, file = null, branch = null } = {}) {
     const parsed = C.parseRepo(input);
     if (!parsed) { setStatus(t("errInvalid"), "error"); return; }
+    if (branch) parsed.branch = branch;
     const seq = ++loadSeq;
     const btn = $("#form button");
     btn.disabled = true;
@@ -192,7 +222,7 @@
         ...raw, root, seq,
         paths: raw.tree.map((e) => e.path),
         languages: C.languagesFromTree(root),
-        deps: [], pkg: null, readme: null, graph: null, keys: null,
+        deps: [], devDeps: [], pkg: null, readme: null, graph: null, keys: null,
       };
       S.mapPath = [];
       S.files.clear();
@@ -229,14 +259,25 @@
     if (readme) jobs.push(fetchRaw(readme.path).then((txt) => { d.readme = txt; }));
     if (d.root.children.get("package.json")) {
       jobs.push(fetchRaw("package.json").then((txt) => {
-        const { pkg, deps } = C.depsFromPackageJson(txt);
+        const { pkg, deps, devDeps } = C.depsFromPackageJson(txt);
         d.pkg = pkg;
         d.deps.push(...deps);
+        d.devDeps.push(...devDeps);
       }));
     }
-    for (const f of ["requirements.txt", "pyproject.toml"]) {
-      if (d.root.children.get(f)) jobs.push(fetchRaw(f).then((txt) => d.deps.push(...C.depsFromPython(txt))));
-    }
+    // requirements.txt suele incluir otros con "-r requirements/base.txt", que a su vez incluyen más: los seguimos (hasta 3 niveles).
+    const seenReq = new Set();
+    const readReqs = async (path, depth) => {
+      if (depth > 3 || seenReq.has(path) || !C.findNode(d.root, path)) return;
+      seenReq.add(path);
+      const txt = await fetchRaw(path);
+      d.deps.push(...C.depsFromPython(txt));
+      const dir = path.split("/").slice(0, -1);
+      const includes = [...txt.matchAll(/^\s*-[rc]\s+(\S+)/gm)].map((m) => [...dir, ...m[1].split("/")].filter((s) => s && s !== ".").join("/")).slice(0, 6);
+      await Promise.allSettled(includes.map((p) => readReqs(p, depth + 1)));
+    };
+    if (d.root.children.get("requirements.txt")) jobs.push(readReqs("requirements.txt", 0));
+    if (d.root.children.get("pyproject.toml")) jobs.push(fetchRaw("pyproject.toml").then((txt) => d.deps.push(...C.depsFromPython(txt))));
     await Promise.allSettled(jobs);
     if (seq !== loadSeq) return;
     renderSummary();
@@ -250,7 +291,7 @@
     const d = S.data;
     const box = $("#keys");
     const candidates = C.graphCandidates(d.root, GRAPH_MAX);
-    if (!candidates.length) { put(box, el("p", { class: "note" }, t("keysNone"))); return; }
+    if (!candidates.length) { d.keys = []; renderKeys(); return; }
     const texts = new Map();
     let done = 0;
     const progress = el("p", { class: "note" }, t("keysLoading", { n: 0, total: candidates.length }));
@@ -273,8 +314,8 @@
     renderKeys();
     renderTour();
     renderShare();
-    // Si hay un archivo abierto, lo repintamos para que salga quién lo usa.
-    if (viewer.open && S.viewer.current) showInViewer(S.viewer.current);
+    // Si hay un archivo abierto, le añadimos "Lo usan" sin moverle el scroll a nadie.
+    if (viewer.open && S.viewer.current) addUsedBy(S.viewer.current.path);
   }
 
   function renderAll() {
@@ -310,7 +351,8 @@
   function topLanguages(n = 6) {
     const langs = S.data.languages;
     const total = Object.values(langs).reduce((a, b) => a + b, 0);
-    return { total, list: Object.entries(langs).sort((a, b) => b[1] - a[1]).slice(0, n) };
+    const list = Object.entries(langs).sort((a, b) => b[1] - a[1]).filter(([, v], i) => i === 0 || v / total >= 0.001).slice(0, n);
+    return { total, list };
   }
 
   function renderSummary() {
@@ -336,7 +378,7 @@
       el("p", { class: "desc" }, repo.description || t("noDescription")),
       showQuote ? el("blockquote", { class: "readme-quote" }, el("small", {}, t("readmeSays")), el("p", {}, summary)) : null,
       el("div", { class: "stats" },
-        stat(fmt(root.files), t("files")),
+        stat(fmt(root.files), root.files === 1 ? t("file") : t("files")),
         stat(fmt(folders), t("folders")),
         stat(repo.language || "—", t("mainLang")),
         el("div", { class: "stat", title: t("readTimeHint") }, el("b", {}, C.formatDuration(C.readingMinutes(root), L())), el("span", {}, t("readTime")))),
@@ -363,8 +405,8 @@
         why: [`Es uno de los archivos más usados del proyecto: lo importan ${k.count} archivos. Mucho de lo demás se apoya en él.`,
           `One of the most used files in the project: ${k.count} files import it. A lot of the rest leans on it.`][L()],
       }));
-      const firstDir = steps.findIndex((s) => s.dir);
-      steps.splice(firstDir < 0 ? steps.length : firstDir, 0, ...extra);
+      const late = steps.findIndex((s) => s.dir || /(^|\/)contributing/i.test(s.path));
+      steps.splice(late < 0 ? steps.length : late, 0, ...extra);
     }
     return steps;
   }
@@ -373,6 +415,7 @@
     const steps = tourSteps();
     S.data.steps = steps;
     $("#tourBtn").hidden = !steps.length;
+    if (!steps.length) { put($("#tour"), el("li", { class: "note" }, t("tourNone"))); return; }
     put($("#tour"), steps.map((s, i) =>
       el("li", {}, el("button", { type: "button", onclick: () => openTour(i) },
         el("span", {}, el("code", {}, s.dir ? `${s.path}/` : s.path), s.key ? el("span", { class: "tag-key" }, t("keyTag")) : null),
@@ -414,8 +457,9 @@
     const steps = C.runSteps(d.root, d.repo, d.pkg, L());
     put($("#run"), steps.map((s) => el("li", {}, el("p", {}, s.why), cmdBlock(s.cmd))));
     // Del README solo enseñamos lo que no hayamos puesto ya en los pasos.
-    const known = new Set(steps.flatMap((s) => s.cmd.split("\n")).map((c) => c.trim()));
-    const cmds = C.readmeCommands(d.readme || "", 12).filter((c) => !known.has(c)).slice(0, 6);
+    const norm = (c) => c.trim().replace(/^(npm|pnpm|yarn|bun) run /, "$1 ").replace(/\s+/g, " ");
+    const known = new Set(steps.flatMap((s) => s.cmd.split("\n")).map(norm));
+    const cmds = C.readmeCommands(d.readme || "", 12).filter((c) => !known.has(norm(c))).slice(0, 6);
     put($("#readmeCmds"), cmds.length ? el("div", { class: "readme-cmds" }, el("h3", {}, t("readmeCmds")), cmds.map(cmdBlock)) : null);
   }
 
@@ -447,7 +491,7 @@
   // ---------- Tecnologías y scripts ----------
 
   function renderStack() {
-    const stack = C.detectStack(S.data.deps, S.data.paths, L());
+    const stack = C.detectStack(S.data.deps, S.data.paths, L(), S.data.devDeps);
     $("#stackCard").hidden = !stack.length;
     put($("#stack"), stack.flatMap((s) => [el("dt", {}, s.name), el("dd", {}, s.desc)]));
   }
@@ -497,11 +541,11 @@
         class: "tile" + (n ? (isDir ? "" : " file") : " more"),
         type: n ? "button" : null,
         style: `left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;${color ? `--c:${color}` : n ? `--ext:${(C.extInfo(n.name) || [0, 0, "#8a847a"])[2]}` : ""}`,
-        title: n ? `${n.path}${isDir ? `/ · ${fmt(n.files)} ${t("files")}` : ` · ${kb(n.size || 0)}`}${note ? `\n${note}` : ""}` : label,
+        title: n ? `${n.path}${isDir ? `/ · ${nFiles(n.files)}` : ` · ${kb(n.size || 0)}`}${note ? `\n${note}` : ""}` : label,
       });
       if (r.w > 46 && r.h > 24) {
         tile.append(el("b", {}, label));
-        if (n && r.h > 44) tile.append(el("small", {}, isDir ? `${fmt(n.files)} ${t("files")}` : kb(n.size || 0)));
+        if (n && r.h > 44) tile.append(el("small", {}, isDir ? nFiles(n.files) : kb(n.size || 0)));
         if (n && r.h > 96 && r.w > 160 && note) tile.append(el("small", { style: "margin-top:6px" }, note));
       }
       if (isDir) tile.addEventListener("click", () => { S.mapPath = n.path.split("/"); renderMap(); });
@@ -516,7 +560,7 @@
     const note = C.describe(c, L());
     return [
       el("span", { class: "name" }, c.dir ? `${c.name}/` : c.name),
-      el("span", { class: "desc-note" }, c.dir ? `${fmt(c.files)} ${t("files")}${note ? ` · ${note}` : ""}` : note),
+      el("span", { class: "desc-note" }, c.dir ? `${nFiles(c.files)}${note ? ` · ${note}` : ""}` : note),
     ];
   }
 
@@ -571,7 +615,7 @@
     put($("#contribute"),
       el("h2", {}, el("span", { class: "num" }), el("span", {}, t("s_contribute"))),
       gfi ? el("p", { class: "big-num" }, fmt(gfi)) : null,
-      el("p", {}, gfi ? t("gfi", { n: fmt(gfi) }) : t("gfiNone")),
+      el("p", {}, repo.has_issues === false ? t("noIssues") : gfi ? t("gfi", { n: fmt(gfi) }) : gfi === 0 ? t("gfiNone") : t("gfiUnknown")),
       el("div", { class: "links" },
         gfi ? el("a", { class: "button primary", href: `${base}?q=${encodeURIComponent('is:open is:issue label:"good first issue"')}`, target: "_blank", rel: "noopener" }, t("seeGfi")) : null,
         repo.has_issues !== false ? el("a", { class: "button", href: base, target: "_blank", rel: "noopener" }, t("seeIssues")) : null,
@@ -604,7 +648,7 @@
     draw();
     if (document.fonts && document.fonts.status !== "loaded") document.fonts.ready.then(draw);
     const text = t("tweetText", { repo: S.data.repo.full_name, files: fmt(S.data.root.files), level: t("levels")[S.data.level - 1].toLowerCase() });
-    $("#tweetBtn").href = `https://x.com/intent/post?text=${encodeURIComponent(text)}&url=${encodeURIComponent(shareUrl())}`;
+    $("#tweetBtn").href = `https://x.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(shareUrl())}`;
     $("#shareBtn").hidden = !navigator.share;
   }
 
@@ -641,6 +685,7 @@
   function showInViewer(item, { push = false } = {}) {
     if (push && S.viewer.current) S.viewer.stack.push(S.viewer.current);
     S.viewer.current = item;
+    S.viewer.token = (S.viewer.token || 0) + 1;
     const node = C.findNode(S.data.root, item.path);
     const tour = S.viewer.tour;
     const inTour = !!tour && !S.viewer.stack.length;
@@ -663,7 +708,7 @@
     if (!viewer.open) viewer.showModal();
     if (!node) { body.append(el("p", { class: "note" }, t("fileError"))); return; }
     if (node.dir) { body.append(folderView(node)); return; }
-    fileView(node, body);
+    fileView(node, body, S.viewer.token);
   }
 
   /** Explicación de un archivo cuando no venimos de la ruta: si es clave lo decimos; si solo sabemos el lenguaje, mejor callarse. */
@@ -684,9 +729,32 @@
         el("li", {}, el("button", { type: "button", onclick: () => showInViewer({ path: c.path }, { push: true }) }, rowLabel(c))))));
   }
 
-  const jump = (path, label, title) => el("button", { class: "tag", type: "button", title, onclick: () => showInViewer({ path }, { push: true }) }, label || path);
+  /** Etiquetas de "Lo usan": las 8 primeras y un botón para ver el resto (en móvil una lista de 30 rutas es eterna). */
+  function usedByTags(set, from) {
+    const all = [...set].sort();
+    // Si está en la misma carpeta que el archivo abierto, basta con el nombre.
+    const dir = from ? from.split("/").slice(0, -1).join("/") : null;
+    const jump = (p) => jumpTo(p, dir !== null && p.split("/").slice(0, -1).join("/") === dir ? p.split("/").pop() : p, p);
+    if (all.length <= 10) return all.map((p) => jump(p));
+    const more = el("button", { class: "tag more-tags", type: "button" }, t("showAll", { n: all.length }));
+    more.addEventListener("click", () => more.replaceWith(...all.slice(8).map((p) => jump(p))));
+    return [all.slice(0, 8).map((p) => jump(p)), more];
+  }
 
-  async function fileView(node, body) {
+  /** Añade la fila "Lo usan" al archivo abierto, cuando el grafo llega después de abrirlo. */
+  function addUsedBy(path) {
+    const facts = $("#vBody .facts");
+    const set = S.data.graph && S.data.graph.inbound.get(path);
+    if (!facts || !set || !set.size || facts.dataset.path !== path || facts.querySelector(".used-by")) return;
+    const dd = el("dd", { class: "used-by" }, usedByTags(set, path));
+    const anchor = facts.querySelector("dd");
+    facts.insertBefore(el("dt", {}, t("usedBy")), anchor ? anchor.nextSibling : null);
+    facts.insertBefore(dd, anchor ? anchor.nextSibling.nextSibling : null);
+  }
+
+  const jumpTo = (path, label, title) => el("button", { class: "tag", type: "button", title, onclick: () => showInViewer({ path }, { push: true }) }, label || path);
+
+  async function fileView(node, body, token) {
     const x = C.extOf(node.name);
     const path = node.path;
     if (K.IMAGES.has(x)) { body.append(el("img", { class: "preview-img", src: rawUrl(path), alt: node.name })); return; }
@@ -702,7 +770,7 @@
       loading.textContent = t("fileError");
       return;
     }
-    if (!S.viewer.current || S.viewer.current.path !== path) return; // ya se cambió de archivo
+    if (token !== S.viewer.token) return; // mientras cargaba, se abrió otra cosa
     loading.remove();
     if (/\u0000/.test(text.slice(0, 2000))) { body.append(el("p", { class: "note" }, t("binary"))); return; }
 
@@ -711,12 +779,10 @@
     const exists = (p) => { const n = C.findNode(S.data.root, p); return !!n && !n.dir; };
     const usedBy = S.data.graph && S.data.graph.inbound.get(path);
 
-    const facts = el("dl", { class: "facts" });
+    const facts = el("dl", { class: "facts", "data-path": path });
     const addFact = (label, ...items) => facts.append(el("dt", {}, label), el("dd", {}, ...items));
     addFact(t("size"), el("span", {}, `${t("lines", { n: fmt(a.lines) })} · ${kb(node.size || text.length)}`), a.todos ? el("span", { class: "tag" }, t("todos", { n: a.todos })) : null);
-    if (usedBy && usedBy.size) {
-      addFact(t("usedBy"), [...usedBy].sort().slice(0, 30).map((p) => jump(p)), usedBy.size > 30 ? el("span", {}, `+${usedBy.size - 30}`) : null);
-    }
+    if (usedBy && usedBy.size) { addFact(t("usedBy"), usedByTags(usedBy, path)); facts.lastChild.classList.add("used-by"); }
     if (raw.length) {
       const seen = new Set();
       const tags = [];
@@ -726,7 +792,7 @@
         if (seen.has(label)) continue;
         seen.add(label);
         const why = C.explainImport(label, L());
-        tags.push(local ? jump(local, spec, local) : el("span", { class: "tag", title: why || null }, label));
+        tags.push(local ? jumpTo(local, spec, local) : el("span", { class: "tag", title: why || null }, label));
       }
       addFact(t("imports"), tags);
     }
@@ -745,7 +811,8 @@
       const baseDir = path.split("/").slice(0, -1).join("/");
       const resolve = (u, toRaw) => {
         if (!u || /^(https?:|mailto:|#|data:)/i.test(u)) return u;
-        const clean = decodeURIComponent(new URL(u, `https://x.invalid/${baseDir ? baseDir + "/" : ""}`).pathname.slice(1));
+        let clean = new URL(u, `https://x.invalid/${baseDir ? baseDir + "/" : ""}`).pathname.slice(1);
+        try { clean = decodeURIComponent(clean); } catch { /* se queda codificada */ }
         return toRaw ? rawUrl(clean) : ghBlob(clean);
       };
       box.querySelectorAll("img").forEach((img) => { img.src = resolve(img.getAttribute("src"), true); img.loading = "lazy"; });
@@ -843,6 +910,8 @@
     document.querySelectorAll("[data-i18n]").forEach((n) => { n.textContent = t(n.dataset.i18n); });
     document.querySelectorAll("[data-i18n-placeholder]").forEach((n) => { n.placeholder = t(n.dataset.i18nPlaceholder); });
     $("#langBtn").textContent = t("langName");
+    renderRate();
+    if (!S.data) document.title = `Mapache · ${t("h1")}`;
     $("#vClose").setAttribute("aria-label", t("close"));
     $("#filter").setAttribute("aria-label", t("search"));
     renderLanding();
@@ -851,7 +920,7 @@
   function setupBookmarklet() {
     const target = JSON.stringify(appUrl());
     const msg = JSON.stringify(t("bookmarkletAlert"));
-    const code = `(()=>{const p=location.pathname.split('/').filter(Boolean);if(location.hostname!=='github.com'||p.length<2){alert(${msg});return}location.href=${target}+'?repo='+p[0]+'/'+p[1]+(p[2]==='blob'||p[2]==='tree'?'&branch='+p[3]:'')+(p[2]==='blob'?'&file='+encodeURIComponent(p.slice(4).join('/')):'')})()`;
+    const code = `(()=>{const p=location.pathname.split('/').filter(Boolean);if(location.hostname!=='github.com'||p.length<2){alert(${msg});return}location.href=${target}+'?repo='+p[0]+'/'+p[1]+((p[2]==='blob'||p[2]==='tree')&&p[3]?'&branch='+encodeURIComponent(p[3]):'')+(p[2]==='blob'&&p.length>4?'&file='+encodeURIComponent(p.slice(4).join('/')):'')})()`;
     const a = $("#bookmarklet");
     a.setAttribute("href", `javascript:${encodeURI(code)}`);
     a.onclick = (e) => { e.preventDefault(); a.textContent = t("bookmarkletDrag"); setTimeout(() => { a.textContent = t("bookmarkletBtn"); }, 2200); };
@@ -913,13 +982,14 @@
     if (repo) {
       const branch = params.get("branch");
       $("#q").value = repo;
-      explain(branch ? `${repo}/tree/${branch}` : repo, { push, file: params.get("file") });
+      explain(repo, { push, file: params.get("file"), branch });
     } else {
       S.data = null;
       loadSeq++;
+      $("#form button").disabled = false;
       document.body.classList.remove("has-repo");
       $("#out").hidden = true;
-      document.title = "Mapache · Por dónde empezar a leer cualquier repo de GitHub";
+      document.title = `Mapache · ${t("h1")}`;
       setStatus("");
     }
   }

@@ -28,6 +28,7 @@
     </nav>
   </header>
 
+  <main id="main">
   <section class="hero" id="hero">
     <div class="hero-text">
       <p class="kicker" data-i18n="kicker"></p>
@@ -43,7 +44,7 @@
     </div>
     <figure class="specimen" id="specimen" aria-hidden="true">
       <div class="sp-card">
-        <div class="sp-head"><b>expressjs/express</b><span>216 archivos · Fácil</span></div>
+        <div class="sp-head"><b>expressjs/express</b><span data-i18n="specimenMeta">216 archivos · Fácil</span></div>
         <div class="sp-map" id="spMap"></div>
         <ol class="sp-tour">
           <li><code>Readme.md</code></li>
@@ -67,7 +68,7 @@
   <noscript><p class="status">Mapache necesita JavaScript para funcionar. / Mapache needs JavaScript to work.</p></noscript>
   <div id="status" class="status" role="status" aria-live="polite"></div>
 
-  <main id="out" hidden>
+  <div id="out" hidden>
     <section class="sheet summary" id="summary"></section>
 
     <section class="sheet" id="tourCard">
@@ -136,7 +137,7 @@
         </div>
       </section>
     </div>
-  </main>
+  </div>
 
   <section class="sheet bookmarklet" id="bmCard">
     <h2 data-i18n="bookmarklet"></h2>
@@ -148,6 +149,7 @@
       <input id="token" type="password" placeholder="github_pat_…" autocomplete="off" aria-label="GitHub token">
     </details>
   </section>
+  </main>
 
   <footer>
     <img src="assets/logo.svg" alt="" width="28" height="28">

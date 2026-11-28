@@ -107,20 +107,18 @@
       [d.reading, d.labels.read],
       [`★ ${Number(d.stars).toLocaleString()}`, d.labels.stars],
     ];
+    // Cuatro columnas fijas: así nunca se meten encima del mapa, por largas que sean las cifras.
     const sy = Math.max(y, 400);
-    let sx = X;
+    const cellW = colW / stats.length;
     stats.forEach(([v, label], i) => {
+      const sx = X + i * cellW;
       ctx.fillStyle = i === 1 ? ACCENT : INK;
-      const fv = fit(ctx, v, 170, 34, 600, SERIF, 20);
-      ctx.fillText(fv.text, sx, sy);
+      ctx.fillText(fit(ctx, v, cellW - 22, 34, 600, SERIF, 16).text, sx, sy);
       ctx.fillStyle = MUTED;
-      ctx.font = `500 14px ${MONO}`;
-      ctx.fillText(label.toUpperCase(), sx, sy + 26);
-      const w = Math.max(ctx.measureText(label.toUpperCase()).width, (ctx.font = `600 ${fv.size}px ${SERIF}`, ctx.measureText(fv.text).width));
-      sx += w + 34;
-      if (i < stats.length - 1) {
+      ctx.fillText(fit(ctx, label.toUpperCase(), cellW - 22, 14, 500, MONO, 9).text, sx, sy + 26);
+      if (i > 0) {
         ctx.strokeStyle = "rgba(238,232,220,.15)";
-        ctx.beginPath(); ctx.moveTo(sx - 17, sy - 30); ctx.lineTo(sx - 17, sy + 30); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(sx - 12, sy - 30); ctx.lineTo(sx - 12, sy + 30); ctx.stroke();
       }
     });
 
