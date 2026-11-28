@@ -97,6 +97,10 @@
   const ghBlob = (p) => `https://github.com/${S.data.repo.full_name}/blob/${encPath(S.data.branch)}/${encPath(p)}`;
   const ghTree = (p) => `https://github.com/${S.data.repo.full_name}/tree/${encPath(S.data.branch)}/${encPath(p)}`;
   const rawUrl = (p) => `https://raw.githubusercontent.com/${S.data.repo.full_name}/${encPath(S.data.branch)}/${encPath(p)}`;
+  // raw.githubusercontent.com sirve los SVG como texto plano y el navegador no los pinta; jsDelivr los sirve bien.
+  const imgUrl = (p) => (/\.svg$/i.test(p) && !S.data.branch.includes("/")
+    ? `https://cdn.jsdelivr.net/gh/${S.data.repo.full_name}@${encodeURIComponent(S.data.branch)}/${encPath(p)}`
+    : rawUrl(p));
   const appUrl = () => location.origin + location.pathname;
   const branchParam = () => (S.data.branch !== S.data.repo.default_branch ? `&branch=${encodeURIComponent(S.data.branch)}` : "");
   const shareUrl = () => `${appUrl()}?repo=${S.data.repo.full_name}${branchParam()}`;
@@ -229,6 +233,7 @@
 
       const url = `${location.pathname}?repo=${raw.repo.full_name}${parsed.branch ? `&branch=${encodeURIComponent(parsed.branch)}` : ""}${file ? `&file=${encFile(file)}` : ""}`;
       if (push && url !== location.pathname + location.search) history.pushState(null, "", url);
+      lastSearch = location.search;
       $("#q").value = raw.repo.full_name;
       remember(raw.repo.full_name);
 
@@ -308,6 +313,7 @@
     };
     await Promise.all(Array.from({ length: 8 }, worker));
     if (seq !== loadSeq) return;
+    if (!texts.size) { put(box, el("p", { class: "note" }, t("keysFailed"))); d.keys = null; return; }
     const exists = (p) => { const n = C.findNode(d.root, p); return !!n && !n.dir; };
     d.graph = C.importGraph(texts, exists);
     d.keys = C.keyFiles(d.graph, 8);
@@ -757,7 +763,7 @@
   async function fileView(node, body, token) {
     const x = C.extOf(node.name);
     const path = node.path;
-    if (K.IMAGES.has(x)) { body.append(el("img", { class: "preview-img", src: rawUrl(path), alt: node.name })); return; }
+    if (K.IMAGES.has(x)) { body.append(el("img", { class: "preview-img", src: imgUrl(path), alt: node.name })); return; }
     if (K.BINARY.has(x)) { body.append(el("p", { class: "note" }, t("binary"))); return; }
     if ((node.size || 0) > MAX_FILE_BYTES) { body.append(el("p", { class: "note" }, t("tooBig"))); return; }
 
@@ -809,16 +815,44 @@
     if (window.marked && window.DOMPurify) {
       box.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true }));
       const baseDir = path.split("/").slice(0, -1).join("/");
-      const resolve = (u, toRaw) => {
-        if (!u || /^(https?:|mailto:|#|data:)/i.test(u)) return u;
+      const repoPath = (u) => {
         let clean = new URL(u, `https://x.invalid/${baseDir ? baseDir + "/" : ""}`).pathname.slice(1);
         try { clean = decodeURIComponent(clean); } catch { /* se queda codificada */ }
-        return toRaw ? rawUrl(clean) : ghBlob(clean);
+        return clean.replace(/\/$/, "");
       };
-      box.querySelectorAll("img").forEach((img) => { img.src = resolve(img.getAttribute("src"), true); img.loading = "lazy"; });
+      const external = (u) => !u || /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(u);
+      box.querySelectorAll("img").forEach((img) => {
+        const src = img.getAttribute("src");
+        if (!external(src)) img.src = imgUrl(repoPath(src));
+        img.loading = "lazy";
+      });
+      // Títulos con id al estilo GitHub, para que funcionen los enlaces "#instalación" del propio README
+      const slug = (s) => s.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/g, "-");
+      box.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach((h) => { if (!h.id) h.id = `md-${slug(h.textContent)}`; });
       box.querySelectorAll("a").forEach((a) => {
         const h = a.getAttribute("href");
-        if (h && !h.startsWith("#")) { a.href = resolve(h, false); a.target = "_blank"; a.rel = "noopener"; }
+        if (!h) return;
+        if (h.startsWith("#")) {
+          // No tocamos la dirección de la página (eso recargaría el repo): solo desplazamos el visor.
+          a.addEventListener("click", (e) => {
+            e.preventDefault();
+            let id = h.slice(1);
+            try { id = decodeURIComponent(id); } catch { /* nada */ }
+            const target = box.querySelector(`#md-${CSS.escape(slug(id))}`) || box.querySelector(`#${CSS.escape(id)}`);
+            if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+          });
+          return;
+        }
+        if (external(h)) { a.target = "_blank"; a.rel = "noopener"; return; }
+        const target = repoPath(h.split("#")[0]);
+        const node = C.findNode(S.data.root, target);
+        if (node) {
+          // Enlace a otro archivo del repo: se abre aquí mismo, con "Volver".
+          a.href = node.dir ? ghTree(target) : ghBlob(target);
+          a.addEventListener("click", (e) => { if (!e.metaKey && !e.ctrlKey) { e.preventDefault(); showInViewer({ path: target }, { push: true }); } });
+        } else {
+          a.href = ghBlob(target); a.target = "_blank"; a.rel = "noopener";
+        }
       });
     } else {
       box.append(el("pre", {}, text));
@@ -977,6 +1011,7 @@
   });
 
   function fromUrl({ push }) {
+    lastSearch = location.search;
     const params = new URLSearchParams(location.search);
     const repo = params.get("repo");
     if (repo) {
@@ -993,7 +1028,12 @@
       setStatus("");
     }
   }
-  window.addEventListener("popstate", () => { if (viewer.open) viewer.close(); fromUrl({ push: false }); });
+  let lastSearch = location.search;
+  window.addEventListener("popstate", () => {
+    if (location.search === lastSearch) return; // solo cambió el "#": no hay que recargar nada
+    if (viewer.open) viewer.close();
+    fromUrl({ push: false });
+  });
 
   applyStaticText();
   setupBookmarklet();
