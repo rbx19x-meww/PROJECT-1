@@ -104,3 +104,8 @@ It's instant, free and doesn't make things up. The interface is available in Eng
 [Try it with Flask →](https://rbx19x-meww.github.io/mapache/?repo=pallets/flask)
 
 Licencia / License: [MIT](LICENSE).
+
+---
+
+Hecho por [rbx19x-meww](https://github.com/rbx19x-meww), con ayuda de IA (Claude) para escribir parte del código y los textos.
+<br>Made by rbx19x-meww, with AI assistance (Claude) for parts of the code and text.
