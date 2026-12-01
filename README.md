@@ -54,6 +54,8 @@ Atajos: `/` para buscar, `←` `→` para avanzar por la ruta, `Esc` para cerrar
 
 No hay servidor, cuentas, cookies ni analíticas. Tu navegador habla con la API de GitHub (2 o 3 consultas por repo) y con `raw.githubusercontent.com` para leer archivos. El idioma, los repos que has mirado y el token de GitHub (si lo pones) se guardan solo en tu navegador.
 
+> **Cuidado con el token.** Un token de GitHub da acceso a tu cuenta. Si lo usas, créalo sin marcar ningún permiso (para leer repos públicos no hace falta ninguno), no lo pongas en ordenadores compartidos y bórralo de GitHub si crees que alguien lo ha visto.
+
 ## Ejecutarlo en local
 
 No hay que instalar ni compilar nada:
